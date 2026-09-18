@@ -61,7 +61,6 @@ class IDS(CameraABC):
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
         self.hardware_supported_features.extend(['roi', 'black_level'])
-        # ids_peak.Library.Initialize()
         self.device = None
         self.datastream = None
         self.remote_node_map = None
