@@ -61,7 +61,7 @@ class IDS(CameraABC):
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
         self.hardware_supported_features.extend(['roi', 'black_level'])
-        ids_peak.Library.Initialize()
+        # ids_peak.Library.Initialize()
         self.device = None
         self.datastream = None
         self.remote_node_map = None
@@ -279,7 +279,11 @@ class IDS(CameraABC):
     def close(self):
         """Closes the camera. 'For IDS cameras the reference to the object must be destroy, 
         by either going out-of-scope or by explicitly overwriting the variable.' """
-        self.stop()
+        print("close starts here!")
+        # self.stop()
+        self.remote_node_map = None
+        self.datastream = None
+
         self.device = None
         ids_peak.Library.Close()
 
@@ -438,27 +442,33 @@ class IDS(CameraABC):
         successful : bool
             True if the device was opened successfully.                     
         """
+        if self.device is not None:
+            return True
         ids_peak.Library.Initialize()
         self.device_manager = ids_peak.DeviceManager.Instance()
         self.device_manager.Update()
-        if self.device is not None:
-            return True
-        
         try:
             for i,name in enumerate(self.device_manager.Devices()):
                 if name.DisplayName() == self.name:
+                    print("opened device name: ", self.device)
+                    print("first device openable: ", self.device_manager.Devices()[i].IsOpenable())
+                    print("device access satus: ", self.device_manager.Devices()[i].AccessStatus())
                     self.device = self.device_manager.Devices()[i].OpenDevice(ids_peak.DeviceAccessType_Control)
+                    print("opened device name: ", self.device.DisplayName())
         except Exception as e:
-            print("EXCEPTION: open()" + str(e))          
-        finally:
-            if self.device is None:
-                print("self.device is None")
-            self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
-            self.datastream = self.device.DataStreams()[0].OpenDataStream()
-            self.set_roi(no_roi=True)
-            #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
-            self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
-            self.set_roi()
+            print("EXCEPTION: open()" + str(e))
+            return False          
+        # finally:
+        # print("self.device is:", self.device.DisplayName())
+        if self.device is None:
+            print("self.device is None")
+            return False
+        self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
+        self.datastream = self.device.DataStreams()[0].OpenDataStream()
+        self.set_roi(no_roi=True)
+        #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
+        self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
+        self.set_roi()
         return True
 
     @qtc.pyqtSlot()
@@ -759,6 +769,7 @@ class IDS(CameraABC):
     @qtc.pyqtSlot()
     def stop(self):
         """Stop the camera."""
+        print("stop starts here!")
         if not super().stop():
             # No need to stop, or cannot stop yet
             return False
@@ -778,6 +789,7 @@ class IDS(CameraABC):
                 self.remote_node_map.FindNode("AcquisitionStop").Execute()
             except Exception as e:
                 print("EXCEPTION: AcquisitionStop - " + str(e))
+                return False
         if self.datastream is not None:
             try:
                 #stop and flush the datastream
@@ -785,11 +797,9 @@ class IDS(CameraABC):
                     self.datastream.StopAcquisition(ids_peak.AcquisitionStopMode_Kill)
                 self.revoke_buffer()
             except Exception as e:
-                #revoke all buffers ( Discard all buffers from the acquisition engine, because they remain in the announced buffer pool.)
                 print("EXCEPTION: - " + str(e))
+                return False
 
-        self.remote_node_map = None
-        self.datastream = None
         self.is_running
         self.stopped.emit()
         return True
