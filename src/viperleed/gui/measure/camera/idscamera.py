@@ -40,9 +40,11 @@ class LiveWorker(qtc.QObject):
                 if buffer.HasImage():
                     image_np = self.camera._process_ids_mono12_buffer(buffer) 
                     if image_np is not None:
-                        self.frame_ready.emit(image_np)    
-            finally:
-                self.datastream.QueueBuffer(buffer)
+                        self.frame_ready.emit(image_np)
+                self.datastream.QueueBuffer(buffer)   
+            except Exception:
+                pass
+                # self.datastream.QueueBuffer(buffer)
 
     def stop(self):
         """Stops the while loop."""
@@ -61,16 +63,17 @@ class IDS(CameraABC):
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
         self.hardware_supported_features.extend(['roi', 'black_level'])
+        # ids_peak.Library.Initialize()
         self.device = None
         self.datastream = None
         self.remote_node_map = None
         self.has_zero_minimum = False
         self._supports_trigger_burst = False
         self.__black_level = -1
-        
+        self._library_initialized = False
         self._live_thread = None
         self._live_worker = None
-        self._live_thread = qtc.QThread()     
+        # self._live_thread = qtc.QThread()     
         super().__init__(ids_peak,*args,settings=settings, parent=parent, **kwargs)
 
     @property
@@ -279,12 +282,15 @@ class IDS(CameraABC):
         """Closes the camera. 'For IDS cameras the reference to the object must be destroy, 
         by either going out-of-scope or by explicitly overwriting the variable.' """
         print("close starts here!")
-        # self.stop()
+        self.stop()
         self.remote_node_map = None
         self.datastream = None
 
         self.device = None
         ids_peak.Library.Close()
+        if self._library_initialized:
+            ids_peak.Library.Close()
+            self._library_initialized = False
 
     @classmethod
     def is_matching_default_settings(cls, obj_info, config, match_exactly):
@@ -449,18 +455,11 @@ class IDS(CameraABC):
         try:
             for i,name in enumerate(self.device_manager.Devices()):
                 if name.DisplayName() == self.name:
-                    print("opened device name: ", self.device)
-                    print("first device openable: ", self.device_manager.Devices()[i].IsOpenable())
-                    print("device access satus: ", self.device_manager.Devices()[i].AccessStatus())
                     self.device = self.device_manager.Devices()[i].OpenDevice(ids_peak.DeviceAccessType_Control)
-                    print("opened device name: ", self.device.DisplayName())
         except Exception as e:
             print("EXCEPTION: open()" + str(e))
             return False          
-        # finally:
-        # print("self.device is:", self.device.DisplayName())
         if self.device is None:
-            print("self.device is None")
             return False
         self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
         self.datastream = self.device.DataStreams()[0].OpenDataStream()
@@ -554,7 +553,7 @@ class IDS(CameraABC):
         if self.remote_node_map is None:
             return 25.0
         else:
-            return self.remote_node_map.FindNode("AcquisitionFrameRate").Value() 
+            return self.remote_node_map.FindNode("AcquisitionFrameRate").Value()
 
     def get_gain(self):
         """Get the gain in dB from camera.
@@ -735,8 +734,12 @@ class IDS(CameraABC):
         Returns
         -------
         None.
-        """        
+        """
+        if not self._library_initialized:
+            ids_peak.Library.Initialize()
+            self._library_initialized = True        
         super().start()
+        # self.busy = True
         if self.mode == "triggered":            
             self.revoke_buffer()
             self.alloc_buffer()            
@@ -768,20 +771,9 @@ class IDS(CameraABC):
     @qtc.pyqtSlot()
     def stop(self):
         """Stop the camera."""
-        print("stop starts here!")
         if not super().stop():
             # No need to stop, or cannot stop yet
             return False
-        try:
-            if self._live_worker is not None:
-                self._live_worker.stop()
-            if self._live_thread is not None:
-                self._live_thread.quit()
-                self._live_thread.wait()
-                self._live_thread = None
-                self._live_worker = None
-        except Exception as e:
-            print("EXCEPTION: stop thread - " + str(e))
         #stop acquisition on camera
         if self.remote_node_map is not None:
             try:
@@ -789,6 +781,20 @@ class IDS(CameraABC):
             except Exception as e:
                 print("EXCEPTION: AcquisitionStop - " + str(e))
                 return False
+        try:
+            if self._live_worker is not None:
+                self._live_worker.stop()
+            if self._live_thread is not None:
+                self._live_thread.quit()
+                self._live_thread.wait()
+                
+                self._live_worker.deleteLater()
+                self._live_thread.deleteLater()
+                self._live_thread = None
+                self._live_worker = None
+        except Exception as e:
+            print("EXCEPTION: stop thread - " + str(e))
+
         if self.datastream is not None:
             try:
                 #stop and flush the datastream
@@ -798,8 +804,9 @@ class IDS(CameraABC):
             except Exception as e:
                 print("EXCEPTION: - " + str(e))
                 return False
-
+        self.datastream = None
         self.is_running
+        # self.busy = False
         self.stopped.emit()
         return True
 
@@ -896,7 +903,7 @@ class IDS(CameraABC):
         
         # if self.datastream is None:
             # raise RuntimeError("This RunTimeError is one time only, after restart of ViPErLEED this shouldn't be a problem!")
-
+        
         #stop and flush the datastream
         if self.datastream.IsGrabbing():
             self.datastream.StopAcquisition(ids_peak.AcquisitionStopMode_Kill)
