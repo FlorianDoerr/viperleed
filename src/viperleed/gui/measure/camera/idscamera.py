@@ -1,7 +1,6 @@
 import ids_peak.ids_peak as ids_peak
 import ids_peak.ids_peak_ipl_extension as ids_ipl_extension
 import ids_peak_ipl.ids_peak_ipl as ids_peak_ipl
-import ids_peak_ipl
 import ctypes
 
 from PIL import Image
@@ -24,19 +23,22 @@ from viperleed.gui.measure.widgets.spinboxes import CoercingSpinBox
 _lib_init = False
 
 def _close_library():
+    """Closes the IDS peak Library."""
+    global _lib_init
     gc.collect()
     try:
         ids_peak.Library.Close()
     except Exception:
         pass
+    _lib_init = False
 
 def _initialize_library():
+    """Initialize the IDS peak library once per process."""
     global _lib_init
-    _lib_init = False
     if not _lib_init:
-        ids_peak.Library.Initialize()
-        atexit.register(_close_library)
+        ids_peak.Library.Initialize()    
         _lib_init = True
+atexit.register(_close_library)
 
 class LiveWorker(qtc.QObject):
     """Worker thread for live mode."""
@@ -84,13 +86,13 @@ class IDS(CameraABC):
         self.device = None
         self.datastream = None
         self.remote_node_map = None
+        self._acquiring = False
         self.has_zero_minimum = False
         self._supports_trigger_burst = False
         self.__black_level = -1
         
         self._live_thread = None
         self._live_worker = None
-        # self._live_thread = qtc.QThread()   
         super().__init__(ids_peak,*args,settings=settings, parent=parent, **kwargs)
 
     @property
@@ -210,7 +212,7 @@ class IDS(CameraABC):
             True if the camera firmware is currently acquiring or
             processing images, False otherwise.
         """
-        if self.datastream is None:
+        if not self._acquiring:
             running = False
         else:
             running = True
@@ -268,7 +270,6 @@ class IDS(CameraABC):
         """
         return False
 
-
     def check_loaded_settings(self):
         """IDS Cameras exposure and gain values are discrete. 
         This assures that the values in self.settings match with the real values in the camera.
@@ -299,14 +300,11 @@ class IDS(CameraABC):
         """Closes the camera. 'For IDS cameras the reference to the object must be destroy, 
         by either going out-of-scope or by explicitly overwriting the variable.' """
         self.stop()
-        print(f"CLOSE id={id(self):x} name={self.name} device={self.device is not None}")
+        self._acquiring = False
         self.remote_node_map = None
         self.datastream = None
-
         self.device = None
-        _close_library()
-        # ids_peak.Library.Close()
-        print("close end")
+        gc.collect()
 
     @classmethod
     def is_matching_default_settings(cls, obj_info, config, match_exactly):
@@ -446,14 +444,10 @@ class IDS(CameraABC):
             are set, i.e., there is no .more information.
         """
         present = True
-        # TODO: initialize nur ausführen wenn noch nicht ausgeführt
         _initialize_library()
         
         self.device_manager = ids_peak.DeviceManager.Instance()
-        self.device_manager.Update()
-        # print("list_devices")
-        # for name in self.device_manager.Devices():
-        #     print(name.DisplayName())      
+        self.device_manager.Update()    
         return  [SettingsInfo(name.DisplayName(),   present) for name in self.device_manager.Devices()]
     
     def open(self): 
@@ -472,24 +466,13 @@ class IDS(CameraABC):
         _initialize_library()
         self.device_manager = ids_peak.DeviceManager.Instance()
         self.device_manager.Update()
-        print(f"OPEN id= {id(self):x} name= {self.name} device={self.device is not None}")
         try:
             for i,name in enumerate(self.device_manager.Devices()):
                 if name.DisplayName() == self.name:
-                    # print("opened device name: ", self.device)
-                    # print("first device openable: ", self.device_manager.Devices()[i].IsOpenable())
-                    # print("device access satus: ", self.device_manager.Devices()[i].AccessStatus())
                     self.device = self.device_manager.Devices()[i].OpenDevice(ids_peak.DeviceAccessType_Control)
-                    print(f"OPENED id={id(self):x}")
-                    # print("opened device name: ", self.device.DisplayName())
         except Exception as e:
-            print("EXCEPTION: open()" + str(e))
             return False          
-        # finally:
-        # print("self.device is:", self.device.DisplayName())
-        
         if self.device is None:
-            # print("self.device is None")
             return False
         self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
         self.datastream = self.device.DataStreams()[0].OpenDataStream()
@@ -570,10 +553,9 @@ class IDS(CameraABC):
             min_exposure_time = node_exposure_time.Minimum() / 1000
             max_exposure_time = node_exposure_time.Maximum() / 1000
             try: 
-                #TODO: Error searching for limit exp. 5.11.2026:: ids_peak.exceptions.OutOfRangeException: Error-Code: 12 (PEAK_RETURN_CODE_OUT_OF_RANGE) | Error-Description: Value 7.983140 must be smaller than or equal 7.983076. : OutOfRangeException thrown in node 'AcquisitionFrameRate' while calling 'AcquisitionFrameRate.SetValue()' (file 'FloatT.h', line 91)
                 self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(self._starting_frame_rate)
             except Exception:
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(7.983070) 
+                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(7.983000) 
                 
             return min_exposure_time, max_exposure_time
 
@@ -784,8 +766,6 @@ class IDS(CameraABC):
 
             self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
             self.remote_node_map.FindNode("AcquisitionMode").SetCurrentEntry("Continuous")
-            #Lock writable nodes, which could influence the payload size during acquisition.
-            # self.remote_node_map.FindNode("TLParamsLocked").SetValue(1)
 
             self.datastream.StartAcquisition()
             self.remote_node_map.FindNode("AcquisitionStart").Execute()
@@ -796,13 +776,13 @@ class IDS(CameraABC):
 
             self._live_thread.started.connect(self._live_worker.run)
             self._live_worker.frame_ready.connect(self.frame_ready.emit)
-            self._live_thread.start()                        
+            self._live_thread.start()       
+        self._acquiring = True                 
         self.started.emit()
 
     @qtc.pyqtSlot()
     def stop(self):
         """Stop the camera."""
-        # print("stop starts here!")
         if not super().stop():
             # No need to stop, or cannot stop yet
             return False
@@ -832,9 +812,7 @@ class IDS(CameraABC):
             except Exception as e:
                 print("EXCEPTION: - " + str(e))
                 return False
-        self.remote_node_map = None
-        self.datastream = None
-        self.is_running
+        self._acquiring = False
         self.stopped.emit()
         return True
 
@@ -909,8 +887,6 @@ class IDS(CameraABC):
 
     def alloc_buffer(self):
         """Allocates the buffer, needed for start()"""
-        # if self.remote_node_map is None:
-        #     raise RuntimeError("This RunTimeError is one time only, after restart of ViPErLEED this shouldn't be a problem!")
         
         #Buffer size
         payload_size = self.remote_node_map.FindNode("PayloadSize").Value()
@@ -929,9 +905,6 @@ class IDS(CameraABC):
     def revoke_buffer(self):
         """Revokes the buffer, needed for stop()"""
         
-        # if self.datastream is None:
-            # raise RuntimeError("This RunTimeError is one time only, after restart of ViPErLEED this shouldn't be a problem!")
-
         #stop and flush the datastream
         if self.datastream.IsGrabbing():
             self.datastream.StopAcquisition(ids_peak.AcquisitionStopMode_Kill)
