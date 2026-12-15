@@ -19,6 +19,12 @@ from importlib import import_module
 import json
 import sys
 
+try:
+    import ids_peak.ids_peak
+    import ids_peak_ipl.ids_peak_ipl
+except ImportError:
+    pass
+
 import PyQt5.QtCore as qtc
 
 from viperleed.gui.measure import hardwarebase as base
@@ -169,6 +175,7 @@ class DeviceDetectionWorker(qtc.QObject):
 
         try:
             parsed = self._parse_detection_output()
+            # raise print(parsed)
         # pylint: disable-next=broad-exception-caught
         except Exception as exc:
             base.emit_error(self, DeviceDetectionErrors.RUNTIME_ERROR,
