@@ -17,6 +17,7 @@ __license__ = 'GPLv3+'
 
 from abc import abstractmethod
 from collections.abc import Sequence
+from functools import partial
 from functools import wraps
 import operator
 
@@ -132,6 +133,13 @@ class CameraABC(DeviceABC):
     # The setter methods will be called after set_exposure, set_gain,
     # and set_mode, and in the same order they are listed in this tuple.
     hardware_supported_features = ()
+
+    # _settings_tolerances contains the largest (absolute) difference
+    # between the value of a feature in the settings and the one in
+    # the camera that is not considered an error. Meant for cameras
+    # that only support discrete values. Keys are feature names. Only
+    # numerical round-off is accepted for the features not listed.
+    _settings_tolerances = {}
 
     def __init__(self, driver, *__args,
                  settings=None, parent=None, **__kwargs):
@@ -733,7 +741,10 @@ class CameraABC(DeviceABC):
             elif isinstance(in_config, (Sequence, np.ndarray)):
                 equal = np.allclose
             else:
-                equal = np.isclose
+                equal = partial(
+                    np.isclose,
+                    atol=self._settings_tolerances.get(setting, 1e-8)
+                    )
             if not equal(in_config, in_device):
                 error_msg.append(
                     error_txt.format(setting, in_device, in_config)

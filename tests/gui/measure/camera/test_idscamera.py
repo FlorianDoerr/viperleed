@@ -10,6 +10,7 @@ __copyright__ = 'Copyright (c) 2019-2026 ViPErLEED developers'
 __created__ = '2026-12-23'
 __license__ = 'GPLv3+'
 
+from copy import deepcopy
 import time
 
 import pytest
@@ -18,6 +19,7 @@ from pytest_cases import parametrize
 from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
 from viperleed.gui.measure.classes.abc import DeviceABCErrors
+from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
 from viperleed.gui.measure.classes.abc import SettingsInfo
 from viperleed.gui.measure.constants import DEFAULTS
 from viperleed.gui.measure.uimeasurement import Measure
@@ -357,3 +359,63 @@ class TestNotAvailable:
         view._get_settings_handler()
         assert codes(errors) == [self.not_found]
         assert view._handler
+
+
+class TestSettings:
+    """Tests for loading settings into the camera, and checking them."""
+
+    def test_calibration_not_saved(self, make_ids):
+        """Check that temporary settings do not end up in the file."""
+        camera, errors = make_ids(roi='(16, 8, 320, 240)', n_frames=5,
+                                  bad_pixels_path='some/folder')
+        file = camera.settings.last_file
+        before = file.read_text(encoding='utf-8')
+        settings = deepcopy(camera.settings)
+        # These are the changes made when looking for bad pixels
+        settings['camera_settings']['roi'] = '(0, 0, 640, 480)'
+        settings['camera_settings']['bad_pixels_path'] = ''
+        settings['measurement_settings']['n_frames'] = '1'
+        camera.set_settings(settings)
+        assert camera.connected
+        assert camera.get_roi() == (0, 0, 640, 480)
+        assert file.read_text(encoding='utf-8') == before
+        assert not errors
+
+    def test_rejected_exposure_not_saved(self, make_ids):
+        """Check that the user can still fix an exposure out of range."""
+        camera, errors = make_ids(exposure=1e6)
+        settings = camera.settings
+        assert QObjectSettingsErrors.INVALID_SETTINGS.code in codes(errors)
+        assert settings['measurement_settings']['exposure'] == '1000000.0'
+        settings.read_again()
+        assert settings['measurement_settings']['exposure'] == '1000000.0'
+
+    @parametrize(level=('7', '7.0'))
+    def test_black_level_not_saved(self, level, make_ids, fake_camera):
+        """Check that the file is unchanged also with a decimal point."""
+        camera, errors = make_ids(black_level=level)
+        assert camera.black_level == 7
+        assert fake_camera['BlackLevel'] == 7
+        assert camera.settings['camera_settings']['black_level'] == level
+        camera.settings.read_again()
+        assert camera.settings['camera_settings']['black_level'] == level
+        assert not errors
+
+    @parametrize(exposure=(0.1, 12.3456, 50.808757, 987.654321))
+    def test_rounded_exposure(self, exposure, make_ids, fake_camera):
+        """Check that the discrete steps of the camera are tolerated."""
+        fake_camera.exposure_step = 17.3
+        camera, errors = make_ids(exposure=exposure)
+        assert camera.get_exposure() != exposure
+        assert camera.get_exposure() == pytest.approx(exposure, abs=0.01)
+        assert camera.exposure == exposure
+        assert not errors
+
+    @parametrize('node,value', (('ExposureTime', 9900.), ('Gain', 1.1)))
+    def test_mismatch(self, node, value, make_ids, fake_camera):
+        """Check that real differences are reported."""
+        camera, errors = make_ids(exposure=10)
+        assert camera.check_loaded_settings()
+        fake_camera.nodes[node].SetValue(value)
+        assert not camera.check_loaded_settings()
+        assert codes(errors) == [CameraErrors.SETTINGS_MISMATCH.code]

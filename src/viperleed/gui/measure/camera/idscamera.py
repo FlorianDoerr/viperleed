@@ -140,6 +140,11 @@ class IDS(CameraABC):
 
     hardware_supported_features = ('roi', 'black_level')
 
+    # The camera rounds these to the closest value it can do. The
+    # steps for the exposure (msec) are about the time needed to
+    # read one line of the sensor, normally a few 10 usec.
+    _settings_tolerances = {'exposure': 0.05, 'gain': 0.05}
+
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
         _initialize_library()
@@ -289,9 +294,12 @@ class IDS(CameraABC):
         at which image-intensity histograms are 'cut'.
         """
         try:
-            black_level = self.settings.getint('camera_settings',
-                                               'black_level', fallback=-2)
-        except (TypeError, ValueError):
+            # The value read from the camera (see below) is a float
+            black_level = round(
+                self.settings.getfloat('camera_settings', 'black_level',
+                                       fallback=-2)
+                )
+        except (OverflowError, TypeError, ValueError):
             black_level = -2
 
         if black_level == self.__black_level:
@@ -329,32 +337,6 @@ class IDS(CameraABC):
             deliver all the frames needed.
         """
         return False
-
-    def check_loaded_settings(self):
-        """IDS Cameras exposure and gain values are discrete. 
-        This assures that the values in self.settings match with the real values in the camera.
-        
-        Returns
-        --------
-        setting_match : bool
-            True if the settings in the camera and in self.settings
-            are the same.
-
-        """
-        real_exposure = self.remote_node_map.FindNode("ExposureTime").Value() / 1000
-        expected_exposure = self.settings.getfloat('measurement_settings','exposure')
-
-        real_gain = self.remote_node_map.FindNode("Gain").Value()
-        expected_gain = self.settings.getfloat('measurement_settings','gain')
-
-        if expected_exposure != real_exposure:
-            self.settings.set('measurement_settings', 'exposure', str(real_exposure))
-        if expected_gain != real_gain:
-            self.settings.set('measurement_settings', 'gain', str(real_gain))        
-        
-        self.settings.update_file()
-
-        return super().check_loaded_settings()
 
     def close(self):
         """Closes the camera. 'For IDS cameras the reference to the object must be destroy, 
