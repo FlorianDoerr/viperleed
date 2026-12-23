@@ -11,6 +11,7 @@ __created__ = '2026-12-23'
 __license__ = 'GPLv3+'
 
 from copy import deepcopy
+from functools import partial
 import time
 
 from PyQt5 import QtCore as qtc
@@ -345,6 +346,9 @@ class TestNotAvailable:
                                    _on_camera_error=errors.append,
                                    errors=errors)
         measure.sender.return_value.text.return_value = DEVICE_NAME
+        measure._can_take_camera_from_viewer = partial(
+            Measure._can_take_camera_from_viewer, measure
+            )
         return measure
 
     def test_start(self, reason, make_ids, fake_camera):
@@ -355,20 +359,24 @@ class TestNotAvailable:
         camera.started.connect(lambda: started.append(True))
         errors.clear()
         camera.start()
-        assert codes(errors) == [self.not_found]
-        assert DEVICE_NAME in errors[0][1]
+        assert codes(errors)[-1] == self.not_found
+        assert DEVICE_NAME in errors[-1][1]
         assert not started
         assert not camera.is_running
+        assert not camera.connected
 
     def test_camera_clicked(self, reason, make_ids, fake_camera, measure):
-        """Check that there is no viewer when selecting the camera."""
+        """Check that the camera can be selected when it is available."""
         setattr(fake_camera, reason, True)
         camera, _ = make_ids(mode='live')
         measure._make_device.return_value = camera
-        measure._can_take_camera_from_viewer.return_value = False
-        Measure._on_camera_clicked(measure)
-        assert self.not_found in codes(measure.errors)
-        assert not measure._dialogs['camera_viewers']
+        for _ in range(2):
+            measure.errors.clear()
+            Measure._on_camera_clicked(measure)
+            assert self.not_found in codes(measure.errors)
+            assert not camera.is_running
+            for viewer in measure._dialogs['camera_viewers']:
+                assert not viewer.isVisible()
 
         # Now it is available
         setattr(fake_camera, reason, False)
@@ -377,39 +385,46 @@ class TestNotAvailable:
         viewer, = measure._dialogs['camera_viewers']
         assert viewer.camera is camera
         assert camera.is_running
-        assert self.not_found not in codes(measure.errors)
+        assert not measure.errors
 
-    def test_known_viewer(self, reason, make_ids, fake_camera, measure,
-                          mocker):
-        """Check that the viewer of a disconnected camera is not reused."""
+    # pylint: disable-next=too-many-arguments
+    def test_select_after_lost(self, reason, make_ids, fake_camera, measure,
+                               wait_until):
+        """Check that a camera lost in live mode can be selected again."""
+        camera, errors = make_ids(mode='live', exposure=10)
+        measure._make_device.return_value = camera
+        Measure._on_camera_clicked(measure)
+        fake_camera.unplugged = True
+        wait_until(lambda: not camera.connected)
+        fake_camera.unplugged = False
         setattr(fake_camera, reason, True)
-        camera, errors = make_ids(mode='live')
-        viewer = mocker.MagicMock(camera=camera)
-        measure._dialogs['camera_viewers'].append(viewer)
+        Measure._on_camera_clicked(measure)
+        assert not camera.is_running
+
+        setattr(fake_camera, reason, False)
         errors.clear()
-        assert not Measure._can_take_camera_from_viewer(measure, DEVICE_NAME,
-                                                        viewer)
-        viewer.close.assert_called_once()
-        assert not measure._dialogs['camera_viewers']
-        assert not errors  # As we will try again with a new camera
+        Measure._on_camera_clicked(measure)
+        frames = []
+        camera.frame_ready.connect(frames.append)
+        wait_until(lambda: frames)
+        assert camera.is_running
+        assert not errors
 
     # pylint: disable-next=too-many-arguments
     def test_settings_view(self, reason, make_ids, fake_camera, ids_module,
                            mocker):
-        """Check reporting when selecting settings for a measurement."""
+        """Check that settings can be selected without the camera."""
         setattr(fake_camera, reason, True)
         camera, _ = make_ids()
         mocker.patch(f'{_VIEWS}.make_device', return_value=camera)
         view = CollapsibleCameraView()
-        errors = []
-        view.error_occurred.connect(errors.append)
         view.set_device(ids_module.IDS, SettingsInfo(DEVICE_NAME, True))
         view._settings_file_selector.addItem(
             'ids', userData=camera.settings.last_file
             )
         view._get_settings_handler()
-        assert codes(errors) == [self.not_found]
         assert view._handler
+        assert not camera.connected
 
 
 class TestSettings:

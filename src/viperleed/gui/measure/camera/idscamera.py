@@ -975,7 +975,8 @@ class IDS(CameraABC):
     @qtc.pyqtSlot()
     @qtc.pyqtSlot(object)
     def start(self, *_):
-        """Start the camera in self.mode
+        """Start the camera in self.mode, after connecting it if needed.
+
         Returns
         -------
         None.
@@ -983,13 +984,17 @@ class IDS(CameraABC):
         Emits
         -----
         error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
-            If the camera is not connected.
+            If the camera is not connected, and it cannot be.
         error_occurred(IDSErrors.DRIVER_ERROR)
             If the camera cannot be started. It is then disconnected.
         """        
         if not self.connected:
-            self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
-            return
+            # The main window keeps cameras that were lost, or that could
+            # not be connected. When they are selected again, it only calls
+            # this method. Hence, we would never notice that they are back.
+            self.connect_()
+        if not self.connected:
+            return  # Already reported
 
         try:
             self._start_acquisition()
