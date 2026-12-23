@@ -34,6 +34,9 @@ _TRIGGER_TIMEOUT = 5000
 # can time out before considering the camera lost
 _MAX_LIVE_TIMEOUTS = 3
 
+# How many times to trigger for getting a frame without missing data
+_MAX_TRIGGERS = 3
+
 def _close_library():
     """Closes the IDS peak Library."""
     global _lib_init
@@ -135,10 +138,10 @@ class LiveWorker(qtc.QObject):
             pass
 
     def _get_image(self):
-        """Return a copy of the next frame, or None if it has no image."""
+        """Return a copy of the next frame, or None if it is unusable."""
         buffer = self.datastream.WaitForFinishedBuffer(self.timeout)
         try:
-            if not buffer.HasImage():
+            if not buffer.HasImage() or buffer.IsIncomplete():
                 return None
             return self.camera._process_ids_mono12_buffer(buffer)
         finally:
@@ -1074,7 +1077,10 @@ class IDS(CameraABC):
             if not super().trigger_now():
                 return False
             timeout += self.exposure + self.frame_interval + self.extra_delay
-            image = self._acquire_triggered_frame(int(timeout))
+            for _ in range(_MAX_TRIGGERS):
+                image = self._acquire_triggered_frame(int(timeout))
+                if image is not None:
+                    break
         except ids_peak.TimeoutException:
             self._abort_acquisition()
             self.emit_error(CameraErrors.TIMEOUT, self.name,
@@ -1084,6 +1090,11 @@ class IDS(CameraABC):
             self._abort_acquisition()
             self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
                             'acquiring a frame', exc)
+            return False
+        if image is None:
+            self._abort_acquisition()
+            self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                            'acquiring a frame', 'All frames are incomplete')
             return False
 
         # Emit only now that the camera is ready for the next trigger:
@@ -1105,8 +1116,8 @@ class IDS(CameraABC):
 
         Returns
         -------
-        image : numpy.ndarray
-            A copy of the frame acquired.
+        image : numpy.ndarray or None
+            A copy of the frame acquired. None if some data is missing.
         """
         find_node = self.remote_node_map.FindNode
 
@@ -1119,6 +1130,8 @@ class IDS(CameraABC):
                 find_node(command).WaitUntilDone()
             buffer = self._wait_for_buffer(timeout)
             try:
+                if buffer.IsIncomplete():
+                    return None
                 return self._process_ids_mono12_buffer(buffer)
             finally:
                 self.datastream.QueueBuffer(buffer)

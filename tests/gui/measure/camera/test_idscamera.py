@@ -137,6 +137,27 @@ class TestTriggeredMode:
         assert set(codes(errors)) == {CameraErrors.DRIVER_ERROR.code}
         assert 'acquiring a frame: Device lost' in errors[-1][1]
 
+    def test_incomplete_frames(self, make_triggered, fake_camera, wait_until):
+        """Check that damaged frames are acquired again."""
+        fake_camera.incomplete_frames = {1, 3, 4}
+        camera, errors, frames, images = make_triggered(n_frames=3)
+        assert camera.trigger_now()
+        wait_until(lambda: images)
+        assert [f[0, 0] >> 4 for f in frames] == [2, 5, 6]
+        assert not errors
+
+    def test_only_incomplete_frames(self, make_triggered, fake_camera,
+                                    wait_until):
+        """Check that we do not try forever to get a good frame."""
+        fake_camera.incomplete_frames = range(2, 1_000_000)
+        camera, errors, frames, _ = make_triggered(n_frames=3)
+        camera.trigger_now()
+        assert len(frames) == 1
+        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+        assert 'incomplete' in errors[0][1]
+        camera.stop()
+        wait_until(lambda: not camera.is_running)
+
 
 class TestLiveMode:
     """Tests for the continuous acquisition of frames."""
@@ -169,6 +190,14 @@ class TestLiveMode:
         _, errors, frames = make_live(timeout=0, exposure=300)
         wait_until(lambda: len(frames) >= 2)
         assert not fake_camera.stream.n_timeouts
+        assert not errors
+
+    def test_incomplete_frames(self, make_live, fake_camera, wait_until):
+        """Check that damaged frames are not shown."""
+        fake_camera.incomplete_frames = {1, 3, 4}
+        _, errors, frames = make_live()
+        wait_until(lambda: len(frames) >= 3)
+        assert [f[0, 0] >> 4 for f in frames[:3]] == [2, 5, 6]
         assert not errors
 
     def test_lost_camera(self, make_live, fake_camera, wait_until):
