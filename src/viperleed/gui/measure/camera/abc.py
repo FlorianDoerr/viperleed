@@ -121,7 +121,7 @@ class CameraABC(DeviceABC):
     # methods must always be overridden in concrete classes
     _abstract = ('exposure', 'gain', 'mode')
 
-    # hardware_supported_features contains a list of feature names (as
+    # hardware_supported_features contains a tuple of feature names (as
     # strings) that the camera supports at the hardware level.
     # A concrete subclass should define a read-only @property with each
     # of these names, as well as get_<name> and set_<name> methods that
@@ -130,8 +130,8 @@ class CameraABC(DeviceABC):
     # getters and setters are already implemented (some as abstract
     # methods) for the common features 'binning', 'n_frames', and 'roi'
     # The setter methods will be called after set_exposure, set_gain,
-    # and set_mode, and in the same order they are listed in this list.
-    hardware_supported_features = []
+    # and set_mode, and in the same order they are listed in this tuple.
+    hardware_supported_features = ()
 
     def __init__(self, driver, *__args,
                  settings=None, parent=None, **__kwargs):

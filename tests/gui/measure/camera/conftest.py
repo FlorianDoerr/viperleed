@@ -8,6 +8,8 @@ fake_camera
     The simulated camera seen by the fake IDS peak SDK.
 ids_module
     The idscamera module, imported with a fake IDS peak SDK.
+imaging_source_module
+    The imagingsource module, imported with a fake driver.
 ids_settings (factory)
     Return the path to a settings file for the fake camera.
 make_ids (factory)
@@ -30,6 +32,7 @@ from importlib import import_module
 import os
 import sys
 import time
+from types import ModuleType
 
 from PyQt5 import QtWidgets as qtw
 from pytest_cases import fixture
@@ -45,6 +48,8 @@ from .fake_ids_peak import make_fake_sdk
 
 
 _IDS_MODULE = 'viperleed.gui.measure.camera.idscamera'
+_IS_MODULE = 'viperleed.gui.measure.camera.imagingsource'
+_IS_DRIVER = 'viperleed.gui.measure.camera.drivers.imagingsource'
 
 
 @fixture(name='qapp', scope='session')
@@ -81,6 +86,23 @@ def fixture_ids_module(fake_camera, monkeypatch, mocker):
     monkeypatch.setattr(camera_package, 'idscamera', None, raising=False)
     mocker.patch('atexit.register')     # It closes the SDK
     return import_module(_IDS_MODULE)
+
+
+@fixture(name='imaging_source_module')
+def fixture_imaging_source_module(monkeypatch, mocker):
+    """Import imagingsource with a fake driver that finds no camera."""
+    driver = ModuleType(_IS_DRIVER)
+    driver.__path__ = []
+    driver.FrameReadyCallbackType = lambda func: func
+    driver.ImagingSourceError = type('ImagingSourceError', (Exception,), {})
+    driver.ISCamera = mocker.MagicMock()
+    driver.SinkFormat = mocker.MagicMock()
+    mocker.patch.dict('sys.modules', {_IS_DRIVER: driver})
+    for name in (_IS_MODULE, f'{_IS_MODULE}calibration'):
+        sys.modules.pop(name, None)
+        monkeypatch.setattr(camera_package, name.rpartition('.')[-1], None,
+                            raising=False)
+    return import_module(_IS_MODULE)
 
 
 @fixture(name='ids_settings')

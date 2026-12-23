@@ -15,7 +15,9 @@ import time
 import pytest
 from pytest_cases import parametrize
 
+from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
+from viperleed.gui.measure.constants import DEFAULTS
 
 # pylint: disable=protected-access
 
@@ -226,3 +228,41 @@ class TestLiveMode:
         wait_until(lambda: len(frames) >= 2)
         assert camera.is_running
         assert not errors
+
+
+class TestHardwareFeatures:
+    """Tests for the features that cameras support in hardware."""
+
+    features = {
+        'IDS': ('roi', 'black_level'),
+        'ImagingSourceCamera': ('roi', 'color_format', 'black_level'),
+        }
+
+    @pytest.fixture(name='camera_classes')
+    def fixture_camera_classes(self, ids_module, imaging_source_module):
+        """Return all the concrete camera classes."""
+        return (ids_module.IDS, imaging_source_module.ImagingSourceCamera)
+
+    def test_declared_features_exist(self, camera_classes):
+        """Check that all features have a getter, setter, and property."""
+        for cls in camera_classes:
+            features = cls.hardware_supported_features
+            assert features == self.features[cls.__name__]
+            for feature in features:
+                assert isinstance(getattr(cls, feature), property)
+                assert callable(getattr(cls, f'get_{feature}'))
+                assert callable(getattr(cls, f'set_{feature}'))
+
+    def test_not_shared(self, camera_classes, make_ids, mocker):
+        """Check that creating cameras does not modify the features."""
+        _, imaging_source = camera_classes
+        mocker.patch.object(imaging_source, 'find_default_settings',
+                            return_value=DEFAULTS / '_imagingsource.ini')
+        cameras = [imaging_source() for _ in range(2)]
+        ids_camera, errors = make_ids()
+        assert ids_camera.connected
+        assert not errors
+        assert not CameraABC.hardware_supported_features
+        for camera in (*cameras, ids_camera):
+            expect = self.features[type(camera).__name__]
+            assert camera.hardware_supported_features == expect

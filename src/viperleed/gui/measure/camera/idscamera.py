@@ -136,10 +136,11 @@ class IDS(CameraABC):
         *CameraABC._mandatory_settings,
         ('camera_settings', 'black_level'),
         )
-      
+
+    hardware_supported_features = ('roi', 'black_level')
+
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
-        self.hardware_supported_features.extend(['roi', 'black_level'])
         _initialize_library()
         self.device = None
         self.datastream = None
