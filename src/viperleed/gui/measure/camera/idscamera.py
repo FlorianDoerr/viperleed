@@ -1,6 +1,7 @@
 import ids_peak.ids_peak as ids_peak
 import ids_peak.ids_peak_ipl_extension as ids_ipl_extension
 import ids_peak_ipl.ids_peak_ipl as ids_peak_ipl
+from contextlib import suppress
 import ctypes
 
 from PIL import Image
@@ -899,22 +900,16 @@ class IDS(CameraABC):
             # No need to stop, or cannot stop yet
             return False
         self._stop_live_thread()
-        #stop acquisition on camera
+
+        # CameraABC has shut down already. We must go on till the end, as
+        # others wait for the stopped signal. There is no need to report
+        # errors: the camera is either gone, or was not acquiring anymore.
         if self.remote_node_map is not None:
-            try:
+            with suppress(Exception):
                 self.remote_node_map.FindNode("AcquisitionStop").Execute()
-            except Exception as e:
-                print("EXCEPTION: AcquisitionStop - " + str(e))
-                return False
         if self.datastream is not None:
-            try:
-                #stop and flush the datastream
-                if self.datastream.IsGrabbing():
-                    self.datastream.StopAcquisition(ids_peak.AcquisitionStopMode_Kill)
-                self.revoke_buffer()
-            except Exception as e:
-                print("EXCEPTION: - " + str(e))
-                return False
+            with suppress(Exception):
+                self.revoke_buffer()  # Also stops the datastream
         self._acquiring = False
         self.stopped.emit()
         return True

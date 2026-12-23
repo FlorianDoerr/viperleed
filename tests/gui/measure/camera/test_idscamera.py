@@ -561,3 +561,46 @@ class TestExposure:
         assert camera.get_exposure() == 10
         assert camera.get_frame_rate() == pytest.approx(5, rel=0.01)
         assert not errors
+
+
+@parametrize(mode=('live', 'triggered'))
+@parametrize(reason=('unplugged', 'stops_only_if_acquiring'))
+class TestStop:
+    """Tests for stopping when the camera does not cooperate."""
+
+    @pytest.fixture(name='running')
+    def fixture_running(self, mode, reason, make_ids, fake_camera):
+        """Return a running camera with a problem, and what it emits."""
+        camera, errors = make_ids(mode=mode)
+        n_stopped = []
+        camera.stopped.connect(lambda: n_stopped.append(1))
+        camera.start()
+        fake_camera.acquiring = False  # Stopped by itself
+        setattr(fake_camera, reason, True)
+        return camera, errors, n_stopped
+
+    def test_stop(self, running):
+        """Check that stopping is completed. A measurement waits for it."""
+        camera, errors, n_stopped = running
+        assert camera.stop()
+        assert not camera.is_running
+        assert not camera.busy
+        assert len(n_stopped) == 1
+        assert not camera.stop()  # Nothing to stop anymore
+        assert len(n_stopped) == 1
+        assert not errors
+
+    def test_use_again(self, running, reason, fake_camera, wait_until):
+        """Check that the same camera works once it is back."""
+        camera, errors, _ = running
+        camera.disconnect_()
+        setattr(fake_camera, reason, False)
+        camera.connect_()
+        assert camera.connected
+        frames = []
+        camera.frame_ready.connect(frames.append)
+        camera.start()
+        if camera.mode == 'triggered':
+            assert camera.trigger_now()
+        wait_until(lambda: frames)
+        assert not errors
