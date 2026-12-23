@@ -18,11 +18,13 @@ from pytest_cases import parametrize
 
 from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
+from viperleed.gui.measure.camera.badpixels import BadPixelsFinder
 from viperleed.gui.measure.classes.abc import DeviceABCErrors
 from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
 from viperleed.gui.measure.classes.abc import SettingsInfo
 from viperleed.gui.measure.constants import DEFAULTS
 from viperleed.gui.measure.uimeasurement import Measure
+from viperleed.gui.measure.widgets.cameraviewer import CameraViewer
 from viperleed.gui.measure.widgets.collapsibleviews import (
     CollapsibleCameraView,
     )
@@ -419,3 +421,65 @@ class TestSettings:
         fake_camera.nodes[node].SetValue(value)
         assert not camera.check_loaded_settings()
         assert codes(errors) == [CameraErrors.SETTINGS_MISMATCH.code]
+
+
+@parametrize(has_size_nodes=(True, False))
+class TestROI:
+    """Tests for setting the region of interest."""
+
+    full = 0, 0, 640, 480
+    offset = 160, 120, 320, 240
+
+    @pytest.fixture(name='make_with_roi')
+    def fixture_make_with_roi(self, make_ids, fake_camera, has_size_nodes):
+        """Return a factory of cameras with a region of interest."""
+        if not has_size_nodes:
+            del fake_camera.nodes['WidthMax']
+            del fake_camera.nodes['HeightMax']
+        return lambda roi: make_ids(roi=str(roi))
+
+    def test_limits(self, make_with_roi):
+        """Check that the offset does not change the limits."""
+        camera, errors = make_with_roi(self.offset)
+        assert camera.get_roi() == self.offset
+        assert camera.get_roi_size_limits() == ((16, 2), (640, 480),
+                                                (8, 2), (2, 2))
+        assert camera.sensor_size == (640, 480)
+        assert not errors
+
+    def test_set_and_reset(self, make_with_roi):
+        """Check that switching among various regions works."""
+        camera, errors = make_with_roi(self.offset)
+        for roi in ((0, 0, 480, 360), (600, 440, 40, 40), self.offset):
+            camera.settings['camera_settings']['roi'] = str(roi)
+            camera.set_roi()
+            assert camera.get_roi() == roi
+            camera.set_roi(no_roi=True)
+            assert camera.get_roi() == self.full
+        assert not errors
+
+    def test_connect_with_offset(self, make_with_roi, fake_camera):
+        """Check that the ROI left by another program does not matter."""
+        for node, value in zip(('Width', 'Height', 'OffsetX', 'OffsetY'),
+                               (320, 240, 320, 240)):
+            fake_camera.nodes[node].SetValue(value)
+        camera, errors = make_with_roi(None)
+        assert camera.get_roi() == camera.roi == self.full
+        assert not errors
+
+    def test_viewer_reset(self, make_with_roi):
+        """Check the 'Reset ROI' menu of the viewer."""
+        camera, errors = make_with_roi(self.offset)
+        viewer = CameraViewer(camera)
+        viewer._CameraViewer__reset_roi()
+        assert camera.get_roi() == camera.roi == self.full
+        camera.settings.read_again()
+        assert camera.roi == self.full
+        assert not errors
+
+    def test_bad_pixels_finder(self, make_with_roi):
+        """Check that bad pixels are searched on the whole sensor."""
+        camera, errors = make_with_roi(self.offset)
+        BadPixelsFinder(camera)
+        assert camera.get_roi() == self.full
+        assert not errors

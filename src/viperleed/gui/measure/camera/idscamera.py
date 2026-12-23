@@ -714,11 +714,14 @@ class IDS(CameraABC):
             raise RuntimeError("remote_node_map is none")
         
         if no_roi:      
-            roi = (0, 0, self.remote_node_map.FindNode("Width").Maximum(), self.remote_node_map.FindNode("Height").Maximum())
+            roi = (0, 0, *self._get_largest_roi_size())
         else:
             roi = self.roi
         roi_x, roi_y, roi_width, roi_height = roi
         
+        # The old offsets limit the width and height that can be set
+        self.remote_node_map.FindNode("OffsetX").SetValue(0)
+        self.remote_node_map.FindNode("OffsetY").SetValue(0)
         self.remote_node_map.FindNode("Width").SetValue(roi_width)
         self.remote_node_map.FindNode("Height").SetValue(roi_height)
         self.remote_node_map.FindNode("OffsetX").SetValue(roi_x)
@@ -748,12 +751,26 @@ class IDS(CameraABC):
             return (0,0), (1936,1216), (2,2),(2,2)
         else:
             roi_min = (self.remote_node_map.FindNode("Width").Minimum(), self.remote_node_map.FindNode("Height").Minimum())
-            roi_max = (self.remote_node_map.FindNode("Width").Maximum(), self.remote_node_map.FindNode("Height").Maximum())
+            roi_max = self._get_largest_roi_size()
 
             roi_increments = (self.remote_node_map.FindNode("Width").Increment(), self.remote_node_map.FindNode("Height").Increment())
             roi_offset_increments = (self.remote_node_map.FindNode("OffsetX").Increment(), self.remote_node_map.FindNode("OffsetY").Increment())
 
             return roi_min, roi_max, roi_increments, roi_offset_increments
+
+    def _get_largest_roi_size(self):
+        """Return the width and height of the ROI without any offset."""
+        find_node = self.remote_node_map.FindNode
+        try:
+            return (find_node('WidthMax').Value(),
+                    find_node('HeightMax').Value())
+        except self.exceptions:
+            # This model does not have these nodes. The maximum
+            # of Width/Height is what is left after the offset.
+            return (find_node('Width').Maximum()
+                    + find_node('OffsetX').Value(),
+                    find_node('Height').Maximum()
+                    + find_node('OffsetY').Value())
 
     def reset(self):
         """Reset the camera to FACTORY default settings."""
