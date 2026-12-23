@@ -13,6 +13,7 @@ __license__ = 'GPLv3+'
 from copy import deepcopy
 import time
 
+from PyQt5 import QtCore as qtc
 import pytest
 from pytest_cases import parametrize
 
@@ -133,8 +134,8 @@ class TestTriggeredMode:
         camera.start()
         camera.trigger_now()
         assert len(frames) == 1
-        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
-        assert 'Device lost' in errors[0][1]
+        assert set(codes(errors)) == {CameraErrors.DRIVER_ERROR.code}
+        assert 'acquiring a frame: Device lost' in errors[-1][1]
 
 
 class TestLiveMode:
@@ -178,16 +179,29 @@ class TestLiveMode:
         wait_until(lambda: errors)
         time.sleep(0.2)
         assert codes(errors) == [CameraErrors.TIMEOUT.code]
-        assert camera.stop()
+        assert not camera.is_running
+        assert not camera.connected
 
     def test_sdk_error(self, make_live, fake_camera, wait_until):
         """Check that errors in the thread are reported by the camera."""
-        _, errors, frames = make_live()
+        camera, errors, frames = make_live()
         wait_until(lambda: frames)
         fake_camera.unplugged = True
         wait_until(lambda: errors)
         assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
         assert 'Device lost' in errors[0][1]
+        assert not camera.is_running
+        assert not camera.connected
+        assert not fake_camera.open_device()
+
+        # Plug it in again
+        fake_camera.unplugged = False
+        errors.clear()
+        frames.clear()
+        camera.connect_()
+        camera.start()
+        wait_until(lambda: frames)
+        assert not errors
 
     def test_unexpected_error(self, make_live, wait_until, monkeypatch):
         """Check that also non-SDK errors do not escape the thread."""
@@ -679,3 +693,123 @@ class TestOpen:
         camera, errors = make_ids()
         assert codes(errors) == [self.not_found]
         self.check_released(camera, fake_camera)
+
+
+class TestSDKErrors:
+    """Tests for errors that would otherwise close the application."""
+
+    driver_error = CameraErrors.DRIVER_ERROR.code
+
+    def test_library_not_working(self, make_ids, ids_module, monkeypatch):
+        """Check complaints if the SDK cannot be used."""
+        monkeypatch.setattr(ids_module.ids_peak.Library, 'Initialize',
+                            lambda: 1 / 0)
+        camera, errors = make_ids()
+        assert not camera.connected
+        assert codes(errors)[0] == self.driver_error
+        assert 'division by zero' in errors[0][1]
+
+    def test_loading_settings(self, make_ids, fake_camera):
+        """Check that settings that cannot be loaded are reported."""
+        del fake_camera.nodes['Gain']
+        camera, errors = make_ids()
+        assert codes(errors) == [self.driver_error]
+        assert 'no node Gain' in errors[0][1]
+        preparing = []
+        camera.preparing.connect(preparing.append)
+        errors.clear()
+        camera.connect_()
+        assert codes(errors) == [self.driver_error]
+        assert preparing == [True, False]
+        assert not camera.connected
+        assert not camera.busy
+        assert not fake_camera.open_device()
+
+    @parametrize('mode,missing', (('live', None),
+                                  ('live', 'AcquisitionStart'),
+                                  ('triggered', None),
+                                  ('triggered', 'TriggerSource')))
+    def test_start(self, mode, missing, make_ids, fake_camera):
+        """Check that a camera that cannot be started is released."""
+        camera, errors = make_ids(mode=mode)
+        if missing:
+            del fake_camera.nodes[missing]
+        else:
+            fake_camera.unplugged = True
+        started = []
+        camera.started.connect(lambda: started.append(1))
+        camera.start()
+        assert set(codes(errors)) == {self.driver_error}
+        assert 'while starting' in errors[-1][1]
+        assert not started
+        assert not camera.is_running
+        assert not camera.connected
+        assert not fake_camera.open_device()
+
+    def test_trigger_disconnected(self, make_ids, fake_camera):
+        """Check triggering a camera that could not be connected."""
+        fake_camera.unplugged = True
+        camera, errors = make_ids(mode='triggered')
+        errors.clear()
+        assert not camera.trigger_now()
+        assert codes(errors) == [DeviceABCErrors.DEVICE_NOT_FOUND.code]
+        assert not camera.busy
+
+    @parametrize(reader=('frame_interval', 'get_black_level',
+                         'get_black_level_limits', 'get_exposure_limits',
+                         'get_frame_rate', 'get_gain_limits',
+                         'get_roi_size_limits', 'get_settings_handler',
+                         'intensity_limits', 'sensor_size',
+                         'set_black_level', 'time_to_image_ready'))
+    def test_reading(self, reader, make_ids, fake_camera):
+        """Check reading information from a camera that was unplugged."""
+        camera, errors = make_ids()
+        fake_camera.unplugged = True
+        value = getattr(camera, reader)
+        if callable(value):
+            value()
+        assert set(codes(errors)) == {self.driver_error}
+        assert 'Device lost' in errors[0][1]
+
+    def test_set_settings(self, make_ids, fake_camera):
+        """Check giving new settings to a camera that was unplugged."""
+        camera, errors = make_ids()
+        fake_camera.unplugged = True
+        qtc.QMetaObject.invokeMethod(
+            camera, 'set_settings',
+            qtc.Q_ARG(object, deepcopy(camera.settings))
+            )
+        assert not camera.connected
+        assert DeviceABCErrors.DEVICE_NOT_FOUND.code in codes(errors)
+
+    def test_viewer_reset_roi(self, make_ids, fake_camera):
+        """Check 'Reset ROI' for a camera that was unplugged."""
+        camera, errors = make_ids(roi='(16, 8, 320, 240)')
+        viewer = CameraViewer(camera)
+        fake_camera.unplugged = True
+        viewer._CameraViewer__reset_roi()
+        assert codes(errors) == [self.driver_error]
+        assert 'Device lost' in errors[0][1]
+        camera.settings.read_again()
+        assert camera.settings['camera_settings']['roi'] == '(16, 8, 320, 240)'
+
+    def test_no_black_level(self, make_ids, fake_camera):
+        """Check that models without a black level can be used."""
+        camera, errors = make_ids()
+        options = camera.get_settings_handler()['camera_settings']
+        assert 'black_level' in options
+        camera.disconnect_()
+        node = fake_camera.nodes.pop('BlackLevel')
+        camera.connect_()
+        assert camera.connected
+        options = camera.get_settings_handler()['camera_settings']
+        assert 'black_level' not in options
+        assert 'roi' in options
+        camera.start()
+        camera.stop()
+        camera.disconnect_()
+
+        fake_camera.nodes['BlackLevel'] = node
+        camera.connect_()
+        assert 'black_level' in camera.hardware_supported_features
+        assert not errors

@@ -22,6 +22,7 @@ from PyQt5 import QtGui as qtg
 from PyQt5 import QtWidgets as qtw
 
 from viperleed.gui.measure import hardwarebase as base
+from viperleed.gui.measure.camera.abc import CameraErrors
 from viperleed.gui.measure.camera.imageprocess import ImageProcessor
 from viperleed.gui.measure.dialogs.settingsdialog import SettingsDialog
 from viperleed.gui.measure.widgets.imageviewer import ImageViewer
@@ -1028,9 +1029,15 @@ class CameraViewer(qtw.QScrollArea):
         was_running = self.camera.is_running
         if was_running:
             self.camera.stop()
-        self.camera.set_roi(no_roi=True)
-        self.camera.settings.set("camera_settings", "roi",
-                                 str(self.camera.get_roi()))
+        try:
+            self.camera.set_roi(no_roi=True)
+            full_roi = self.camera.get_roi()
+        except self.camera.exceptions as err:
+            # Probably lost the device
+            self.camera.emit_error(CameraErrors.DRIVER_ERROR,
+                                   self.camera.name, 'resetting the ROI', err)
+            return
+        self.camera.settings.set("camera_settings", "roi", str(full_roi))
         self.camera.settings.update_file()
         if self.__settings_roi:
             self.__settings_roi.original_roi = self.camera.roi

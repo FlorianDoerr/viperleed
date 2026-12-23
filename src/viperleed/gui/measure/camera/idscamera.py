@@ -3,6 +3,7 @@ import ids_peak.ids_peak_ipl_extension as ids_ipl_extension
 import ids_peak_ipl.ids_peak_ipl as ids_peak_ipl
 from contextlib import suppress
 import ctypes
+from functools import wraps
 
 from PIL import Image
 import numpy as np
@@ -50,6 +51,25 @@ def _initialize_library():
         ids_peak.Library.Initialize()    
         _lib_init = True
 atexit.register(_close_library)
+
+def _reports_errors(fallback):
+    """Report SDK errors of an IDS method, and return fallback instead.
+
+    This is for methods that can be called when the camera may have been
+    lost without us knowing yet. The application would be closed if any
+    exception were to reach Qt.
+    """
+    def _decorator(func):
+        @wraps(func)
+        def _wrapper(self, *args):
+            try:
+                return func(self, *args)
+            except self.exceptions as exc:
+                self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                                'exchanging information', exc)
+                return fallback
+        return _wrapper
+    return _decorator
 
 class LiveWorker(qtc.QObject):
     """Worker thread for live mode."""
@@ -148,7 +168,6 @@ class IDS(CameraABC):
 
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
-        _initialize_library()
         self.device = None
         self.datastream = None
         self.remote_node_map = None
@@ -225,6 +244,7 @@ class IDS(CameraABC):
             return 1936,1216,2,1
 
     @property
+    @_reports_errors(fallback=(0, 65520))
     def intensity_limits(self):
         """Return the minimum and maximum value for a pixel.
 
@@ -311,6 +331,8 @@ class IDS(CameraABC):
             # Was not present. Let's read it from the camera
             # and store it in the settings.
             black_level = self.get_black_level()
+            if black_level < 0:
+                return -2  # Could not be read
             self.settings.set('camera_settings', 'black_level',
                               str(black_level))
             self.settings.update_file()
@@ -349,6 +371,20 @@ class IDS(CameraABC):
         self.datastream = None
         self.device = None
         gc.collect()
+
+    def connect_(self):
+        """Connect to the camera, and load its settings."""
+        try:
+            super().connect_()
+            return
+        except self.exceptions as exc:
+            reason = str(exc)
+        # The camera was opened, but it did not accept the settings
+        self.busy = False
+        self.preparing.emit(self.busy)
+        self.disconnect_()
+        self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                        'loading the settings', reason)
 
     @classmethod
     def is_matching_default_settings(cls, obj_info, config, match_exactly):
@@ -456,6 +492,8 @@ class IDS(CameraABC):
 
         if not self.connected:
             return handler
+        if 'black_level' not in self.hardware_supported_features:
+            return handler
 
         # Black level
         _widget = CoercingSpinBox(soft_range=self.get_black_level_limits())
@@ -521,6 +559,7 @@ class IDS(CameraABC):
             doing = 'selecting the Mono12 pixel format'
             self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
             doing = 'being prepared'
+            self._detect_hardware_features()
             self.set_roi()
             self._longest_exposure = self._find_longest_exposure()
             return True
@@ -532,6 +571,16 @@ class IDS(CameraABC):
         self.close()
         self.emit_error(CameraErrors.DRIVER_ERROR, self.name, doing, reason)
         return False
+
+    def _detect_hardware_features(self):
+        """Set the hardware_supported_features of this very camera."""
+        features = type(self).hardware_supported_features
+        try:
+            self.remote_node_map.FindNode('BlackLevel').Value()
+        except self.exceptions:
+            # According to the manual, only some models have it
+            features = tuple(f for f in features if f != 'black_level')
+        self.hardware_supported_features = features
 
     def _open_device(self):
         """Open the device called self.name, and its datastream.
@@ -562,11 +611,13 @@ class IDS(CameraABC):
         return False
 
     @qtc.pyqtSlot()
+    @_reports_errors(fallback=-2)
     def get_black_level(self):
         """Return the black level currently set in the camera."""
         return self.remote_node_map.FindNode("BlackLevel").Value()
 
     @qtc.pyqtSlot()
+    @_reports_errors(fallback=None)
     def set_black_level(self):
         """Set the black level in the camera from settings."""
         _level = self.black_level
@@ -574,6 +625,7 @@ class IDS(CameraABC):
             return
         self.remote_node_map.FindNode("BlackLevel").SetValue(_level)
 
+    @_reports_errors(fallback=(0, 255))
     def get_black_level_limits(self):
         """Return minimum and maximum values for the black level."""
         _black_level_node = self.remote_node_map.FindNode("BlackLevel")
@@ -618,6 +670,7 @@ class IDS(CameraABC):
         # must come last, as the exposure determines the fastest one.
         self._set_frame_rate(frame_rate)
 
+    @_reports_errors(fallback=(0, np.inf))
     def get_exposure_limits(self): 
         """Return the minimum and maximum exposure time supported.
         
@@ -672,6 +725,7 @@ class IDS(CameraABC):
         # Triggers are enabled again when starting in triggered mode
         self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
 
+    @_reports_errors(fallback=25.0)
     def get_frame_rate(self):
         """Return the number of frames delivered per second
         
@@ -704,6 +758,7 @@ class IDS(CameraABC):
         if self.remote_node_map is not None:
             self.remote_node_map.FindNode("Gain").SetValue(self.gain)
 
+    @_reports_errors(fallback=(1, 24.0))
     def get_gain_limits(self):
         """Returns the minimum and maximum gains supported.
         
@@ -798,6 +853,7 @@ class IDS(CameraABC):
         self.remote_node_map.FindNode("OffsetX").SetValue(roi_x)
         self.remote_node_map.FindNode("OffsetY").SetValue(roi_y)
 
+    @_reports_errors(fallback=((0, 0), (1936, 1216), (2, 2), (2, 2)))
     def get_roi_size_limits(self):
         """Return minimum, maximum and granularity of the ROI.
 
@@ -886,11 +942,28 @@ class IDS(CameraABC):
         -----
         error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
             If the camera is not connected.
+        error_occurred(CameraErrors.DRIVER_ERROR)
+            If the camera cannot be started. It is then disconnected.
         """        
         if not self.connected:
             self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
             return
 
+        try:
+            self._start_acquisition()
+        except self.exceptions as exc:
+            reason = str(exc)
+        else:
+            self._acquiring = True
+            self.started.emit()
+            return
+        self._acquiring = True  # Otherwise, .stop() does nothing
+        self.disconnect_()
+        self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                        'starting', reason)
+
+    def _start_acquisition(self):
+        """Prepare for frames, and also request them if in live mode."""
         if self._stop_live_thread():
             # Was already running. Acquisition is started again below.
             self.remote_node_map.FindNode("AcquisitionStop").Execute()
@@ -922,10 +995,17 @@ class IDS(CameraABC):
 
             self._live_thread.started.connect(self._live_worker.run)
             self._live_worker.frame_ready.connect(self.frame_ready.emit)
-            self._live_worker.error_occurred.connect(self.error_occurred)
+            self._live_worker.error_occurred.connect(self._on_live_error)
             self._live_thread.start()       
-        self._acquiring = True                 
-        self.started.emit()
+
+    @qtc.pyqtSlot(tuple)
+    def _on_live_error(self, error):
+        """Release the camera, as it does not deliver frames anymore."""
+        if self.sender() is not self._live_worker:
+            # We have already been stopped in the meantime
+            return
+        self.disconnect_()
+        self.error_occurred.emit(error)
 
     @qtc.pyqtSlot()
     def stop(self):
@@ -976,6 +1056,8 @@ class IDS(CameraABC):
 
         Emits
         -----
+        error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
+            If the camera is not connected.
         error_occurred(CameraErrors.UNSUPPORTED_OPERATION)
             If the camera is not in triggered mode.
         error_occurred(CameraErrors.TIMEOUT)
@@ -983,6 +1065,10 @@ class IDS(CameraABC):
         error_occurred(CameraErrors.DRIVER_ERROR)
             If the camera reports any other error.
         """
+        if not self.connected:
+            self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
+            return False
+
         timeout = _TRIGGER_TIMEOUT
         try:
             if not super().trigger_now():
