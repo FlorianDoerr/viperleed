@@ -35,9 +35,12 @@ _MAX_TRIGGERS = 3
 
 # How far the camera may round the values that we set, as it can only do
 # discrete steps. For the exposure (msec), they are about the time needed
-# to read one line of the sensor, normally a few 10 usec.
-_EXPOSURE_ROUNDING = 0.05
-_GAIN_ROUNDING = 0.05
+# to read one line of the sensor, normally a few 10 usec. The gain is a
+# factor: its steps may grow with it. The relative part is large enough
+# for steps of 0.2 dB, as the manual only says that they depend on the
+# sensor.
+_EXPOSURE_ROUNDING = {'atol': 0.05}
+_GAIN_ROUNDING = {'atol': 0.05, 'rtol': 0.01}
 
 
 class IDSErrors(base.ViPErLEEDErrorEnum):
@@ -651,7 +654,7 @@ class IDS(CameraABC):
         if the camera has only rounded it.
         """
         exposure = self.remote_node_map.FindNode("ExposureTime").Value() / 1000
-        if np.isclose(self.exposure, exposure, atol=_EXPOSURE_ROUNDING):
+        if np.isclose(self.exposure, exposure, **_EXPOSURE_ROUNDING):
             return self.exposure
         return exposure
 
@@ -759,7 +762,7 @@ class IDS(CameraABC):
         if self.remote_node_map is None:
             return 1.00
         gain = self.remote_node_map.FindNode("Gain").Value()
-        if np.isclose(self.gain, gain, atol=_GAIN_ROUNDING):
+        if np.isclose(self.gain, gain, **_GAIN_ROUNDING):
             return self.gain
         return gain
     

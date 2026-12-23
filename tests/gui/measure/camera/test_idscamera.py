@@ -14,6 +14,7 @@ from copy import deepcopy
 from functools import partial
 import time
 
+import numpy as np
 from PyQt5 import QtCore as qtc
 import pytest
 from pytest_cases import parametrize
@@ -478,14 +479,30 @@ class TestSettings:
         assert camera.get_exposure() == camera.exposure == exposure
         assert not errors
 
-    @parametrize('setting,node,value,in_camera',
-                 (('exposure', 'ExposureTime', 9900., 9.9),
-                  ('gain', 'Gain', 1.1, 1.1)))
+    @parametrize(gain_step=(0.05, 0.1, 0.2))
+    def test_rounded_gain(self, gain_step, make_ids, fake_camera):
+        """Check that also the larger steps at high gain are tolerated."""
+        fake_camera.gain_step = gain_step
+        camera, errors = make_ids()
+        n_rounded = 0
+        for gain in np.arange(1, 24.01, 0.5):
+            camera.settings['measurement_settings']['gain'] = str(gain)
+            camera.set_gain()
+            n_rounded += abs(fake_camera['Gain'] - gain) > 1e-3
+            assert camera.check_loaded_settings()
+            assert camera.get_gain() == camera.gain == gain
+        assert n_rounded > 40
+        assert not errors
+
+    @parametrize('setting,expect,node,value,in_camera',
+                 (('exposure', 10, 'ExposureTime', 9900., 9.9),
+                  ('gain', 1, 'Gain', 1.1, 1.1),
+                  ('gain', 20, 'Gain', 19.5, 19.5)))
     # pylint: disable-next=too-many-arguments
-    def test_mismatch(self, setting, node, value, in_camera,
+    def test_mismatch(self, setting, expect, node, value, in_camera,
                       make_ids, fake_camera):
         """Check that real differences are reported."""
-        camera, errors = make_ids(exposure=10)
+        camera, errors = make_ids(**{setting: expect})
         assert camera.check_loaded_settings()
         fake_camera.nodes[node].SetValue(value)
         assert not camera.check_loaded_settings()

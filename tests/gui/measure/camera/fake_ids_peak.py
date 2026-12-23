@@ -166,6 +166,17 @@ class _ExposureNode(_Node):
         rate.value = min(rate.value, 1e6 / self.value)
 
 
+class _GainNode(_Node):
+    """The Gain node: a factor, but its steps may be constant in dB."""
+
+    def SetValue(self, value):
+        super().SetValue(value)
+        step = self._camera.gain_step
+        if step:
+            gain_db = round(20 * np.log10(value) / step) * step
+            self.value = min(10**(gain_db / 20), self.Maximum())
+
+
 # pylint: disable-next=too-many-instance-attributes
 class FakeCamera:
     """The state of a simulated camera.
@@ -180,6 +191,8 @@ class FakeCamera:
         If non-zero, the exposure is a multiple of this (microseconds).
     frame_delay : float
         Time (seconds) between triggering and the arrival of a frame.
+    gain_step : float
+        If non-zero, the gain is a multiple of this (decibel).
     incomplete_frames : set of int
         The frames that arrive damaged. The first one is number 1.
     in_use : bool
@@ -213,6 +226,7 @@ class FakeCamera:
         self.exposure_limited_by_rate = False
         self.exposure_step = 0
         self.frame_delay = 0
+        self.gain_step = 0
         self.in_use = False
         self.incomplete_frames = set()
         self.live_period = None
@@ -307,7 +321,7 @@ class FakeCamera:
         yield _ExposureNode(self, 'ExposureTime', 10000.,
                             limits=(28., _longest_exposure))
         yield _Node(self, 'BlackLevel', 1., limits=(0., 255.))
-        yield _Node(self, 'Gain', 1., limits=(1., 4.), increment=0.01)
+        yield _GainNode(self, 'Gain', 1., limits=(1., 24.), increment=0.01)
         yield _Node(self, 'TLParamsLocked', 0, limits=(0, 1))
         for name, *entries in (
                 # The first entry is the current one
