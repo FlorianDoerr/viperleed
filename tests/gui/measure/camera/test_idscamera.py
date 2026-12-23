@@ -483,3 +483,81 @@ class TestROI:
         BadPixelsFinder(camera)
         assert camera.get_roi() == self.full
         assert not errors
+
+
+@parametrize(limited_by_rate=(True, False))
+class TestExposure:
+    """Tests for the exposure time and its relation to the frame rate."""
+
+    @pytest.fixture(name='make_camera')
+    def fixture_make_camera(self, make_ids, fake_camera, limited_by_rate):
+        """Return a factory of cameras with either behavior."""
+        fake_camera.exposure_limited_by_rate = limited_by_rate
+        return make_ids
+
+    @staticmethod
+    def set_exposure(camera, exposure):
+        """Set a new exposure in the settings and in camera."""
+        camera.settings['measurement_settings']['exposure'] = str(exposure)
+        camera.set_exposure()
+        assert camera.get_exposure() == pytest.approx(exposure)
+
+    @parametrize(mode=('live', 'triggered'))
+    @parametrize(running=(True, False))
+    # pylint: disable-next=too-many-arguments
+    def test_limits(self, mode, running, make_camera, fake_camera,
+                    limited_by_rate):
+        """Check that limits are correct, and leave the camera alone."""
+        camera, errors = make_camera(mode=mode, exposure=40)
+        if running:
+            camera.start()
+        fake_camera.writes.clear()
+        rate = camera.get_frame_rate()
+        longest = 2000 if limited_by_rate else 10000
+        assert camera.get_exposure_limits() == (0.028, longest)
+        assert not fake_camera.writes
+        assert camera.get_frame_rate() == rate
+        assert not errors
+
+    @parametrize(exposure=(1000, 1500, 2000))
+    def test_long(self, exposure, make_camera):
+        """Check that exposures above 1 second are supported."""
+        camera, errors = make_camera(exposure=exposure)
+        assert camera.get_exposure() == pytest.approx(exposure)
+        assert camera.frame_interval == pytest.approx(exposure, rel=0.03)
+        assert not errors
+
+    def test_long_and_short(self, make_camera):
+        """Check that the frame rate follows changes of the exposure."""
+        camera, errors = make_camera(exposure=10)
+        for exposure in (1500, 40, 1990, 0.1, 2000, 100):
+            self.set_exposure(camera, exposure)
+            fastest = 60  # frames per second
+            expected_interval = max(exposure, 1000 / fastest)
+            assert camera.frame_interval == pytest.approx(expected_interval,
+                                                          rel=0.03)
+        assert not errors
+
+    @parametrize(disconnect=(True, False))
+    def test_connect_again(self, disconnect, make_camera):
+        """Check that there is no problem after having used triggers."""
+        camera, errors = make_camera(mode='triggered', exposure=10)
+        camera.start()  # Frame rate is locked from now on
+        camera.stop()
+        if disconnect:
+            camera.disconnect_()
+        camera.settings['measurement_settings']['exposure'] = '1500'
+        camera.connect_()
+        assert camera.connected
+        assert camera.get_exposure() == 1500
+        assert camera.frame_interval == pytest.approx(1500, rel=0.03)
+        assert not errors
+
+    def test_slow_camera(self, make_camera, fake_camera):
+        """Check that only allowed frame rates are used."""
+        fake_camera.rate_limits = (0.5, 5.)
+        fake_camera.nodes['AcquisitionFrameRate'].value = 5.
+        camera, errors = make_camera(exposure=10)
+        assert camera.get_exposure() == 10
+        assert camera.get_frame_rate() == pytest.approx(5, rel=0.01)
+        assert not errors

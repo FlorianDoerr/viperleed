@@ -155,6 +155,7 @@ class IDS(CameraABC):
         self.has_zero_minimum = False
         self._supports_trigger_burst = False
         self.__black_level = -1
+        self._longest_exposure = np.inf  # msec. Known when open.
         
         self._live_thread = None
         self._live_worker = None
@@ -522,6 +523,7 @@ class IDS(CameraABC):
         #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
         self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
         self.set_roi()
+        self._longest_exposure = self._find_longest_exposure()
         return True
 
     @qtc.pyqtSlot()
@@ -563,20 +565,23 @@ class IDS(CameraABC):
         """Set the exposure time."""
         if self.remote_node_map is None:
             raise RuntimeError("set_exposure, remotenodemap none") 
-        else:
-            new_frame_rate = 1/ ( (self.exposure*1.02) / 1000)
-            max_frame_rate = self.remote_node_map.FindNode("AcquisitionFrameRate").Maximum()
-            min_frame_rate = self.remote_node_map.FindNode("AcquisitionFrameRate").Minimum()
+        if not self.is_running:
+            self._unlock_frame_rate()
 
-            if min_frame_rate > new_frame_rate:
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(min_frame_rate)
-            elif new_frame_rate > max_frame_rate:
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(max_frame_rate*0.999)
-            else:
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(new_frame_rate)
-                
-            self.remote_node_map.FindNode("AcquisitionFrameRate").Value()
-            self.remote_node_map.FindNode("ExposureTime").SetValue(self.exposure * 1000)
+        exposure = self.exposure * 1000  # In microseconds
+        frame_rate = 1e6 / (exposure * 1.02)
+        node = self.remote_node_map.FindNode("ExposureTime")
+        if exposure > node.Maximum():
+            # Too long for the current frame rate. According to the
+            # manual, the camera should rather reduce this by itself.
+            self._set_frame_rate(frame_rate)
+
+        # Exceeds the limits, if at all, only because of round-off
+        node.SetValue(min(max(exposure, node.Minimum()), node.Maximum()))
+
+        # The camera never increases the frame rate by itself. This
+        # must come last, as the exposure determines the fastest one.
+        self._set_frame_rate(frame_rate)
 
     def get_exposure_limits(self): 
         """Return the minimum and maximum exposure time supported.
@@ -589,17 +594,48 @@ class IDS(CameraABC):
         if self.remote_node_map is None:
             return 0 , np.inf
         else:
-            self._starting_frame_rate = self.remote_node_map.FindNode("AcquisitionFrameRate").Value()
-            self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(1)
-            node_exposure_time = self.remote_node_map.FindNode("ExposureTime")
-            min_exposure_time = node_exposure_time.Minimum() / 1000
-            max_exposure_time = node_exposure_time.Maximum() / 1000
-            try: 
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(self._starting_frame_rate)
-            except Exception:
-                self.remote_node_map.FindNode("AcquisitionFrameRate").SetValue(7.983000) 
-                
-            return min_exposure_time, max_exposure_time
+            min_exposure_time = self.remote_node_map.FindNode("ExposureTime").Minimum() / 1000
+            return min_exposure_time, self._longest_exposure
+
+    def _find_longest_exposure(self):
+        """Return the longest exposure (msec) at the slowest frame rate.
+
+        This may be more than the current maximum of the exposure
+        time. As it requires changing the frame rate, it should not
+        be called while the camera is running.
+
+        Returns
+        -------
+        longest_exposure : float
+            The longest exposure time in milliseconds.
+        """
+        self._unlock_frame_rate()
+        rate_node = self.remote_node_map.FindNode("AcquisitionFrameRate")
+        old_frame_rate = rate_node.Value()
+        self._set_frame_rate(rate_node.Minimum())
+        try:
+            return self.remote_node_map.FindNode("ExposureTime").Maximum() / 1000
+        finally:
+            self._set_frame_rate(old_frame_rate)
+
+    def _set_frame_rate(self, frame_rate):
+        """Set a frame rate (per second), or the closest one possible."""
+        node = self.remote_node_map.FindNode("AcquisitionFrameRate")
+        slowest, fastest = node.Minimum(), node.Maximum()
+        if slowest >= fastest:
+            return  # Fully determined by a long exposure
+        if frame_rate > fastest:
+            frame_rate = fastest * 0.999
+        try:
+            node.SetValue(max(frame_rate, slowest))
+        except ids_peak.BadAccessException:
+            # Not writeable while waiting for triggers
+            pass
+
+    def _unlock_frame_rate(self):
+        """Allow setting the frame rate by switching off triggers."""
+        # Triggers are enabled again when starting in triggered mode
+        self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
 
     def get_frame_rate(self):
         """Return the number of frames delivered per second
