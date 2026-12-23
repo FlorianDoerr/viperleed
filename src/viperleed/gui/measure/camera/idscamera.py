@@ -23,8 +23,13 @@ from viperleed.gui.measure.widgets.spinboxes import CoercingSpinBox
 
 _lib_init = False
 
-# How much longer than expected to wait for a triggered frame (msec)
+# How much longer than expected to wait for a frame (msec)
+_LIVE_TIMEOUT = 1500
 _TRIGGER_TIMEOUT = 5000
+
+# How many times in a row waiting for a live frame
+# can time out before considering the camera lost
+_MAX_LIVE_TIMEOUTS = 3
 
 def _close_library():
     """Closes the IDS peak Library."""
@@ -46,32 +51,81 @@ atexit.register(_close_library)
 
 class LiveWorker(qtc.QObject):
     """Worker thread for live mode."""
+    error_occurred = qtc.pyqtSignal(tuple)
     frame_ready = qtc.pyqtSignal(np.ndarray)
 
-    def __init__(self, camera, datastream):
+    def __init__(self, camera, datastream, timeout):
+        """Initialize instance.
+
+        Parameters
+        ----------
+        camera : IDS
+            The camera that acquires the frames.
+        datastream : ids_peak.DataStream
+            Where to get the frames from.
+        timeout : int
+            How long to wait for each frame, in milliseconds.
+        """
         super().__init__()
         self.camera = camera
         self.datastream = datastream
-        self._running = False
+        self.timeout = timeout
+        # Set here rather than in run, as
+        # stop may be called before run begins
+        self._running = True
 
     @qtc.pyqtSlot()
     def run(self):
         """Runs the while loop for camera buffers."""
-        self._running = True
-        
+        n_timeouts = 0
         while self._running:
             try:
-                buffer = self.datastream.WaitForFinishedBuffer(1500)
-                if buffer.HasImage():
-                    image_np = self.camera._process_ids_mono12_buffer(buffer) 
-                    if image_np is not None:
-                        self.frame_ready.emit(image_np)    
-            finally:
-                self.datastream.QueueBuffer(buffer)
+                image = self._get_image()
+            except ids_peak.AbortedException:
+                # Normally because of stop(), which ends the loop. If
+                # not, it is left over from stopping the previous time:
+                # KillWait aborts the next wait if there is none now.
+                continue
+            except ids_peak.TimeoutException:
+                n_timeouts += 1
+                if n_timeouts < _MAX_LIVE_TIMEOUTS:
+                    continue
+                self._report_error(CameraErrors.TIMEOUT,
+                                   round(n_timeouts * self.timeout / 1000, 1))
+                return
+            # Exceptions cannot be handled outside of this thread
+            # pylint: disable-next=broad-exception-caught
+            except Exception as exc:
+                self._report_error(CameraErrors.DRIVER_ERROR,
+                                   'acquiring live frames', exc)
+                return
+            n_timeouts = 0
+            if image is not None:
+                self.frame_ready.emit(image)
 
     def stop(self):
         """Stops the while loop."""
         self._running = False
+        try:
+            self.datastream.KillWait()
+        except self.camera.exceptions:
+            # The loop ends anyway at the next timeout
+            pass
+
+    def _get_image(self):
+        """Return a copy of the next frame, or None if it has no image."""
+        buffer = self.datastream.WaitForFinishedBuffer(self.timeout)
+        try:
+            if not buffer.HasImage():
+                return None
+            return self.camera._process_ids_mono12_buffer(buffer)
+        finally:
+            self.datastream.QueueBuffer(buffer)
+
+    def _report_error(self, error, *info):
+        """Emit an error, unless it occurred while stopping."""
+        if self._running:
+            base.emit_error(self, error, self.camera.name, *info)
 
 class IDS(CameraABC):
     """Concrete subclass of CameraABC handling IDS_peak Cameras."""
@@ -756,6 +810,10 @@ class IDS(CameraABC):
         -------
         None.
         """        
+        if self._stop_live_thread():
+            # Was already running. Acquisition is started again below.
+            self.remote_node_map.FindNode("AcquisitionStop").Execute()
+
         super().start()
         if self.mode == "triggered":            
             self.revoke_buffer()
@@ -775,11 +833,15 @@ class IDS(CameraABC):
             self.remote_node_map.FindNode("AcquisitionStart").Execute()
 
             self._live_thread = qtc.QThread()
-            self._live_worker = LiveWorker(self,self.datastream)
+            self._live_worker = LiveWorker(
+                self, self.datastream,
+                int(_LIVE_TIMEOUT + 2 * self.frame_interval)
+                )
             self._live_worker.moveToThread(self._live_thread)
 
             self._live_thread.started.connect(self._live_worker.run)
             self._live_worker.frame_ready.connect(self.frame_ready.emit)
+            self._live_worker.error_occurred.connect(self.error_occurred)
             self._live_thread.start()       
         self._acquiring = True                 
         self.started.emit()
@@ -790,16 +852,7 @@ class IDS(CameraABC):
         if not super().stop():
             # No need to stop, or cannot stop yet
             return False
-        try:
-            if self._live_worker is not None:
-                self._live_worker.stop()
-            if self._live_thread is not None:
-                self._live_thread.quit()
-                self._live_thread.wait()
-                self._live_thread = None
-                self._live_worker = None
-        except Exception as e:
-            print("EXCEPTION: stop thread - " + str(e))
+        self._stop_live_thread()
         #stop acquisition on camera
         if self.remote_node_map is not None:
             try:
@@ -818,6 +871,23 @@ class IDS(CameraABC):
                 return False
         self._acquiring = False
         self.stopped.emit()
+        return True
+
+    def _stop_live_thread(self):
+        """Stop the thread that receives live frames.
+
+        Returns
+        -------
+        was_running : bool
+            Whether there was any thread to stop.
+        """
+        if self._live_thread is None:
+            return False
+        self._live_thread.quit()
+        self._live_worker.stop()
+        self._live_thread.wait()
+        self._live_thread = None
+        self._live_worker = None
         return True
 
     @qtc.pyqtSlot()
@@ -886,7 +956,7 @@ class IDS(CameraABC):
             for command in ('AcquisitionStart', 'TriggerSoftware'):
                 find_node(command).Execute()
                 find_node(command).WaitUntilDone()
-            buffer = self.datastream.WaitForFinishedBuffer(timeout)
+            buffer = self._wait_for_buffer(timeout)
             try:
                 return self._process_ids_mono12_buffer(buffer)
             finally:
@@ -897,6 +967,15 @@ class IDS(CameraABC):
                 find_node('AcquisitionStop').WaitUntilDone()
             finally:
                 find_node('TLParamsLocked').SetValue(0)
+
+    def _wait_for_buffer(self, timeout):
+        """Return the buffer that was triggered."""
+        while True:
+            try:
+                return self.datastream.WaitForFinishedBuffer(timeout)
+            except ids_peak.AbortedException:
+                # Left over from stopping the live mode. See LiveWorker.
+                continue
 
     def _process_ids_mono12_buffer(self,buffer):
         """Converts buffer(Mono12) to a Mono16 image.

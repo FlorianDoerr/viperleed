@@ -10,6 +10,8 @@ __copyright__ = 'Copyright (c) 2019-2026 ViPErLEED developers'
 __created__ = '2026-12-23'
 __license__ = 'GPLv3+'
 
+import time
+
 import pytest
 from pytest_cases import parametrize
 
@@ -117,3 +119,110 @@ class TestTriggeredMode:
         assert len(frames) == 1
         assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
         assert 'Device lost' in errors[0][1]
+
+
+class TestLiveMode:
+    """Tests for the continuous acquisition of frames."""
+
+    @pytest.fixture(name='make_live')
+    def fixture_make_live(self, make_ids, ids_module, monkeypatch):
+        """Return a factory of running cameras."""
+        def _make(timeout=50, **options):
+            monkeypatch.setattr(ids_module, '_LIVE_TIMEOUT', timeout,
+                                raising=False)
+            camera, errors = make_ids(mode='live',
+                                      **{'exposure': 10, **options})
+            frames = []
+            camera.frame_ready.connect(frames.append)
+            camera.start()
+            return camera, errors, frames
+        return _make
+
+    def test_frames_after_timeout(self, make_live, fake_camera, wait_until):
+        """Check that a missing frame does not end the live view."""
+        fake_camera.live_period = 0.15   # Longer than the timeout
+        _, errors, frames = make_live()
+        wait_until(lambda: len(frames) >= 3)
+        assert fake_camera.stream.n_timeouts
+        assert not errors
+
+    def test_timeout_scales_with_exposure(self, make_live, fake_camera,
+                                          wait_until):
+        """Check that long exposures do not cause timeouts."""
+        _, errors, frames = make_live(timeout=0, exposure=300)
+        wait_until(lambda: len(frames) >= 2)
+        assert not fake_camera.stream.n_timeouts
+        assert not errors
+
+    def test_lost_camera(self, make_live, fake_camera, wait_until):
+        """Check that a camera that sends no more frames is reported."""
+        camera, errors, frames = make_live()
+        wait_until(lambda: frames)
+        fake_camera.sends_frames = False
+        wait_until(lambda: errors)
+        time.sleep(0.2)
+        assert codes(errors) == [CameraErrors.TIMEOUT.code]
+        assert camera.stop()
+
+    def test_sdk_error(self, make_live, fake_camera, wait_until):
+        """Check that errors in the thread are reported by the camera."""
+        _, errors, frames = make_live()
+        wait_until(lambda: frames)
+        fake_camera.unplugged = True
+        wait_until(lambda: errors)
+        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+        assert 'Device lost' in errors[0][1]
+
+    def test_unexpected_error(self, make_live, wait_until, monkeypatch):
+        """Check that also non-SDK errors do not escape the thread."""
+        camera, errors, frames = make_live()
+        wait_until(lambda: frames)
+        monkeypatch.setattr(camera, '_process_ids_mono12_buffer',
+                            lambda _: 1 / 0)
+        wait_until(lambda: errors)
+        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+
+    @parametrize(wait_before_stop=(0, 0.1))
+    def test_stop_interrupts_waiting(self, wait_before_stop, make_live,
+                                     fake_camera, wait_until):
+        """Check that stopping does not wait for the next frame."""
+        fake_camera.live_period = 20
+        camera, errors, frames = make_live(timeout=10_000)
+        time.sleep(wait_before_stop)
+        begin = time.monotonic()
+        assert camera.stop()
+        assert time.monotonic() - begin < 1
+        assert not camera.is_running
+
+        # Make sure it can be used again
+        fake_camera.live_period = None
+        camera.start()
+        wait_until(lambda: len(frames) >= 2)
+        assert not errors
+
+    def test_trigger_after_live(self, make_live, wait_until):
+        """Check that interrupting the live mode does not affect triggers."""
+        camera, errors, frames = make_live()
+        wait_until(lambda: frames)
+        # Another request to be sure that one is left when triggering
+        camera.datastream.KillWait()
+        camera.stop()
+        camera.settings['camera_settings']['mode'] = 'triggered'
+        camera.set_mode()
+        camera.start()
+        frames.clear()
+        assert camera.trigger_now()
+        assert len(frames) == 1
+        assert not errors
+
+    def test_start_twice(self, make_live, wait_until):
+        """Check that starting a running camera is safe."""
+        camera, errors, frames = make_live()
+        wait_until(lambda: frames)
+        first_thread = camera._live_thread
+        camera.start()
+        assert first_thread.isFinished()
+        frames.clear()
+        wait_until(lambda: len(frames) >= 2)
+        assert camera.is_running
+        assert not errors

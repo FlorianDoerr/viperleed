@@ -12,6 +12,8 @@ The behavior is modeled on the IDS peak manual. In particular:
   WidthMax (HeightMax) does not.
 - AcquisitionFrameRate is read-only while TriggerMode is On.
 - A device stays open as long as there are references to it.
+- Each KillWait aborts one WaitForFinishedBuffer: either the current one,
+  or the next one, even if acquisition is started again in the meantime.
 Behavior that is not documented, or that may depend on the camera
 model, can be selected via the attributes of FakeCamera.
 """
@@ -52,12 +54,16 @@ class BadAccessException(PeakException):
     """Something is not accessible right now."""
 
 
-class InternalErrorException(PeakException):
+class InvalidArgumentException(PeakException):
+    """There is no such entry."""
+
+
+class IOException(PeakException):
     """Communication with the camera failed."""
 
 
 class NotFoundException(PeakException):
-    """There is no such node or entry."""
+    """There is no such node."""
 
 
 class OutOfRangeException(PeakException):
@@ -119,10 +125,6 @@ class _Node:
     def Increment(self):
         return self._increment
 
-    def IsWriteable(self):
-        self._camera.raise_if_unplugged()
-        return self._writeable()
-
     def Maximum(self):
         return self._limit(1)
 
@@ -131,7 +133,7 @@ class _Node:
 
     def SetCurrentEntry(self, entry):
         if entry not in self._entries:
-            raise NotFoundException(f'{self.name} has no entry {entry}')
+            raise InvalidArgumentException(f'{self.name} has no entry {entry}')
         self._set(entry)
 
     def SetValue(self, value):
@@ -192,9 +194,6 @@ class FakeCamera:
         simulate models that do not have them.
     n_no_buffer : int
         How many frames were lost for a lack of buffers.
-    remembers_kill : bool
-        Whether a KillWait without a pending
-        wait operation aborts the next one.
     sends_frames : bool
         Set this to False to have no more frames.
     stops_only_if_acquiring : bool
@@ -219,7 +218,6 @@ class FakeCamera:
         self.live_period = None
         self.lost_frames = set()
         self.n_no_buffer = 0
-        self.remembers_kill = False
         self.sends_frames = True
         self.stops_only_if_acquiring = False
         self.unplugged = False
@@ -273,7 +271,7 @@ class FakeCamera:
     def raise_if_unplugged(self):
         """Complain if the camera is not there."""
         if self.unplugged:
-            raise InternalErrorException('Device lost')
+            raise IOException('Device lost')
 
     def _make_nodes(self):
         """Yield all the features of this camera."""
@@ -372,10 +370,10 @@ class _DataStream:
         self._camera = camera
         self._finished = []
         self._grabbing = False
-        self._killed = False
         self._lock = threading.RLock()
-        self._n_waiting = 0
+        self._n_kills = 0
         self._queued = []
+        self.n_timeouts = 0
         camera.stream = self
 
     @property
@@ -433,8 +431,7 @@ class _DataStream:
         return self._grabbing
 
     def KillWait(self):
-        if self._n_waiting or self._camera.remembers_kill:
-            self._killed = True
+        self._n_kills += 1
 
     def NumBuffersAnnouncedMinRequired(self):
         return 1
@@ -462,24 +459,21 @@ class _DataStream:
 
     def WaitForFinishedBuffer(self, timeout):
         start = time.monotonic()
-        self._n_waiting += 1
-        try:
-            while True:
-                if self._killed:
-                    self._killed = False
-                    raise AbortedException('Killed')
-                with self._lock:
-                    buffer = self._get_finished()
-                if buffer:
-                    return buffer
-                if (timeout == INFINITE_TIMEOUT and not self._finished
-                        and not self._camera.is_live):
-                    raise WouldBlockForeverError('No frame will ever arrive')
-                if time.monotonic() - start > timeout / 1000:
-                    raise TimeoutException(f'No buffer after {timeout} ms')
-                time.sleep(_POLL_INTERVAL)
-        finally:
-            self._n_waiting -= 1
+        while True:
+            if self._n_kills:
+                self._n_kills -= 1
+                raise AbortedException('Killed')
+            with self._lock:
+                buffer = self._get_finished()
+            if buffer:
+                return buffer
+            if (timeout == INFINITE_TIMEOUT and not self._finished
+                    and not self._camera.is_live):
+                raise WouldBlockForeverError('No frame will ever arrive')
+            if time.monotonic() - start > timeout / 1000:
+                self.n_timeouts += 1
+                raise TimeoutException(f'No buffer after {timeout} ms')
+            time.sleep(_POLL_INTERVAL)
 
 
 class _NodeMap:  # pylint: disable=too-few-public-methods
@@ -591,8 +585,9 @@ def make_fake_sdk(camera):
             module.__path__ = []
 
     sdk = modules['ids_peak.ids_peak']
-    for exc in (AbortedException, BadAccessException, InternalErrorException,
-                NotFoundException, OutOfRangeException, TimeoutException):
+    for exc in (AbortedException, BadAccessException,
+                InvalidArgumentException, IOException, NotFoundException,
+                OutOfRangeException, TimeoutException):
         setattr(sdk, exc.__name__, exc)
     for constant in ('AcquisitionStopMode_Default',
                      'AcquisitionStopMode_Kill',

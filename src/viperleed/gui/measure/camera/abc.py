@@ -71,7 +71,7 @@ class CameraErrors(base.ViPErLEEDErrorEnum):
                             'interest to ({} x {}). A few pixels on the '
                             'lower-right corner may be removed.')
     UNSUPPORTED_WHILE_BUSY = (203, 'Cannot {} while camera is busy.')
-    TIMEOUT = (204,   # Only in triggered mode
+    TIMEOUT = (204,
                'No frames returned by camera {} in the last {} seconds. '
                'Check that the camera is plugged in and powered. If it '
                'is, try rebooting the camera.')
