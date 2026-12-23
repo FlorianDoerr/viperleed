@@ -75,6 +75,7 @@ class CameraErrors(base.ViPErLEEDErrorEnum):
                'No frames returned by camera {} in the last {} seconds. '
                'Check that the camera is plugged in and powered. If it '
                'is, try rebooting the camera.')
+    DRIVER_ERROR = (205, 'Camera {} reported an error while {}: {}')
 
 
 class CameraABC(DeviceABC):
@@ -1573,6 +1574,29 @@ class CameraABC(DeviceABC):
         # receive all frames needed for averaging
         self.__timeout.start(int(self.time_to_image_ready + 5000))
         return True
+
+    def _abort_acquisition(self):
+        """Give up on frames that were requested but will not arrive.
+
+        Subclasses can call this method when they know that acquiring
+        frames has failed after a .trigger_now(). Otherwise, it would
+        be impossible to .stop(), as this waits for missing frames.
+
+        The camera remains .busy till it is stopped, as turning
+        "not busy" would signal that an image was acquired.
+
+        Returns
+        -------
+        None.
+        """
+        self.__timeout.stop()
+        if self.n_frames_done:
+            # Only the last processor misses frames. Do not remove the
+            # reference to it, as it may be processing other frames.
+            processor = self.__image_processors[-1]
+            base.safe_disconnect(self.__process_frame, processor.process_frame)
+            processor.busy = False
+        self.n_frames_done = 0
 
     def __adjust_roi_position(self, roi, limits):
         """Check and adjust the position in roi fits the increments."""

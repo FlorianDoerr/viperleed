@@ -11,6 +11,7 @@ import gc
 from PyQt5 import QtCore as qtc
 
 from viperleed.gui.measure.camera.abc import CameraABC
+from viperleed.gui.measure.camera.abc import CameraErrors
 from viperleed.gui.measure.classes.abc import SettingsInfo
 from viperleed.gui.measure import hardwarebase as base
 from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
@@ -21,6 +22,9 @@ from viperleed.gui.measure.widgets.spinboxes import CoercingSpinBox
 
 
 _lib_init = False
+
+# How much longer than expected to wait for a triggered frame (msec)
+_TRIGGER_TIMEOUT = 5000
 
 def _close_library():
     """Closes the IDS peak Library."""
@@ -828,33 +832,71 @@ class IDS(CameraABC):
         Emits
         -----
         error_occurred(CameraErrors.UNSUPPORTED_OPERATION)
+            If the camera is not in triggered mode.
+        error_occurred(CameraErrors.TIMEOUT)
+            If the frame does not arrive.
+        error_occurred(CameraErrors.DRIVER_ERROR)
+            If the camera reports any other error.
         """
-        if not super().trigger_now():
+        timeout = _TRIGGER_TIMEOUT
+        try:
+            if not super().trigger_now():
+                return False
+            timeout += self.exposure + self.frame_interval + self.extra_delay
+            image = self._acquire_triggered_frame(int(timeout))
+        except ids_peak.TimeoutException:
+            self._abort_acquisition()
+            self.emit_error(CameraErrors.TIMEOUT, self.name,
+                            round(timeout / 1000, 1))
             return False
-       
-        #Lock writable nodes, which could influence the payload size during acquisition.
-        self.remote_node_map.FindNode("TLParamsLocked").SetValue(1)
-        self.remote_node_map.FindNode("AcquisitionStart").Execute()
-        self.remote_node_map.FindNode("AcquisitionStart").WaitUntilDone()
+        except self.exceptions as exc:
+            self._abort_acquisition()
+            self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                            'acquiring a frame', exc)
+            return False
 
-        #image trigger
-        self.remote_node_map.FindNode("TriggerSoftware").Execute()
-        self.remote_node_map.FindNode("TriggerSoftware").WaitUntilDone()
-
-        buffer = self.datastream.WaitForFinishedBuffer(ids_peak.Timeout.INFINITE_TIMEOUT)
-
-        extracted_image = self._process_ids_mono12_buffer(buffer) 
-        self.frame_ready.emit(extracted_image.copy())
-
-       #used buffer put back into queue 
-        self.datastream.QueueBuffer(buffer)
-
-        self.remote_node_map.FindNode("AcquisitionStop").Execute()
-        self.remote_node_map.FindNode("AcquisitionStop").WaitUntilDone()
-
-        #Unlock writable nodes, which could influence the payload size during acquisition.
-        self.remote_node_map.FindNode("TLParamsLocked").SetValue(0)
+        # Emit only now that the camera is ready for the next trigger:
+        # CameraABC directly calls this method again if there are more
+        # frames to be averaged.
+        self.frame_ready.emit(image)
         return True
+
+    def _acquire_triggered_frame(self, timeout):
+        """Return one frame after triggering the camera.
+
+        The camera is ready to be triggered again when this
+        method returns, also in case of errors.
+
+        Parameters
+        ----------
+        timeout : int
+            How long to wait for the frame, in milliseconds.
+
+        Returns
+        -------
+        image : numpy.ndarray
+            A copy of the frame acquired.
+        """
+        find_node = self.remote_node_map.FindNode
+
+        # Lock writable nodes, which could influence
+        # the payload size during acquisition.
+        find_node('TLParamsLocked').SetValue(1)
+        try:
+            for command in ('AcquisitionStart', 'TriggerSoftware'):
+                find_node(command).Execute()
+                find_node(command).WaitUntilDone()
+            buffer = self.datastream.WaitForFinishedBuffer(timeout)
+            try:
+                return self._process_ids_mono12_buffer(buffer)
+            finally:
+                self.datastream.QueueBuffer(buffer)
+        finally:
+            try:
+                find_node('AcquisitionStop').Execute()
+                find_node('AcquisitionStop').WaitUntilDone()
+            finally:
+                find_node('TLParamsLocked').SetValue(0)
 
     def _process_ids_mono12_buffer(self,buffer):
         """Converts buffer(Mono12) to a Mono16 image.
