@@ -270,8 +270,6 @@ class ImagingSourceCamera(CameraABC):
         ('camera_settings', 'black_level'),
         )
 
-    hardware_supported_features = ('roi', 'color_format', 'black_level')
-
     abort_trigger_burst = qtc.pyqtSignal()                                      # TODO: could be done with QMetaObject.invokeMethod
 
     def __init__(self, *args, settings=None, parent=None, **kwargs):
@@ -296,6 +294,8 @@ class ImagingSourceCamera(CameraABC):
         **kwargs : object
             Other unused keyword arguments
         """
+        self.hardware_supported_features.extend(['roi', 'color_format',
+                                                 'black_level'])
         self.is_finding_best_frame_rate = False
         self.has_zero_minimum = False
         self.best_next_rate = 1024

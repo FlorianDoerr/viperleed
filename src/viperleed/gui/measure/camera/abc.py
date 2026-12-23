@@ -17,7 +17,6 @@ __license__ = 'GPLv3+'
 
 from abc import abstractmethod
 from collections.abc import Sequence
-from functools import partial
 from functools import wraps
 import operator
 
@@ -72,11 +71,10 @@ class CameraErrors(base.ViPErLEEDErrorEnum):
                             'interest to ({} x {}). A few pixels on the '
                             'lower-right corner may be removed.')
     UNSUPPORTED_WHILE_BUSY = (203, 'Cannot {} while camera is busy.')
-    TIMEOUT = (204,
+    TIMEOUT = (204,   # Only in triggered mode
                'No frames returned by camera {} in the last {} seconds. '
                'Check that the camera is plugged in and powered. If it '
                'is, try rebooting the camera.')
-    DRIVER_ERROR = (205, 'Camera {} reported an error while {}: {}')
 
 
 class CameraABC(DeviceABC):
@@ -122,7 +120,7 @@ class CameraABC(DeviceABC):
     # methods must always be overridden in concrete classes
     _abstract = ('exposure', 'gain', 'mode')
 
-    # hardware_supported_features contains a tuple of feature names (as
+    # hardware_supported_features contains a list of feature names (as
     # strings) that the camera supports at the hardware level.
     # A concrete subclass should define a read-only @property with each
     # of these names, as well as get_<name> and set_<name> methods that
@@ -131,15 +129,8 @@ class CameraABC(DeviceABC):
     # getters and setters are already implemented (some as abstract
     # methods) for the common features 'binning', 'n_frames', and 'roi'
     # The setter methods will be called after set_exposure, set_gain,
-    # and set_mode, and in the same order they are listed in this tuple.
-    hardware_supported_features = ()
-
-    # _settings_tolerances contains the largest (absolute) difference
-    # between the value of a feature in the settings and the one in
-    # the camera that is not considered an error. Meant for cameras
-    # that only support discrete values. Keys are feature names. Only
-    # numerical round-off is accepted for the features not listed.
-    _settings_tolerances = {}
+    # and set_mode, and in the same order they are listed in this list.
+    hardware_supported_features = []
 
     def __init__(self, driver, *__args,
                  settings=None, parent=None, **__kwargs):
@@ -741,10 +732,7 @@ class CameraABC(DeviceABC):
             elif isinstance(in_config, (Sequence, np.ndarray)):
                 equal = np.allclose
             else:
-                equal = partial(
-                    np.isclose,
-                    atol=self._settings_tolerances.get(setting, 1e-8)
-                    )
+                equal = np.isclose
             if not equal(in_config, in_device):
                 error_msg.append(
                     error_txt.format(setting, in_device, in_config)
@@ -1585,29 +1573,6 @@ class CameraABC(DeviceABC):
         # receive all frames needed for averaging
         self.__timeout.start(int(self.time_to_image_ready + 5000))
         return True
-
-    def _abort_acquisition(self):
-        """Give up on frames that were requested but will not arrive.
-
-        Subclasses can call this method when they know that acquiring
-        frames has failed after a .trigger_now(). Otherwise, it would
-        be impossible to .stop(), as this waits for missing frames.
-
-        The camera remains .busy till it is stopped, as turning
-        "not busy" would signal that an image was acquired.
-
-        Returns
-        -------
-        None.
-        """
-        self.__timeout.stop()
-        if self.n_frames_done:
-            # Only the last processor misses frames. Do not remove the
-            # reference to it, as it may be processing other frames.
-            processor = self.__image_processors[-1]
-            base.safe_disconnect(self.__process_frame, processor.process_frame)
-            processor.busy = False
-        self.n_frames_done = 0
 
     def __adjust_roi_position(self, roi, limits):
         """Check and adjust the position in roi fits the increments."""

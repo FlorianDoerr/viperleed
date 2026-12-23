@@ -17,7 +17,6 @@ from PyQt5 import QtCore as qtc
 import pytest
 from pytest_cases import parametrize
 
-from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
 from viperleed.gui.measure.camera.badpixels import BadPixelsFinder
 from viperleed.gui.measure.classes.abc import DeviceABCErrors
@@ -39,6 +38,10 @@ from .fake_ids_peak import DEVICE_NAME
 pytestmark = pytest.mark.timeout(60)
 
 _VIEWS = 'viperleed.gui.measure.widgets.collapsibleviews'
+
+# The code of idscamera.IDSErrors.DRIVER_ERROR. The
+# module can be imported only with the fake SDK.
+DRIVER_ERROR = 250
 
 
 def codes(errors):
@@ -121,6 +124,11 @@ class TestTriggeredMode:
         wait_until(lambda: images)
         assert len(errors) == 1
 
+    def test_error_code(self, ids_module):
+        """Check that errors cannot be mistaken for those of CameraABC."""
+        assert ids_module.IDSErrors.DRIVER_ERROR.code == DRIVER_ERROR
+        assert DRIVER_ERROR not in CameraErrors.as_dict()
+
     def test_sdk_error(self, make_ids, fake_camera):
         """Check that SDK errors are reported when triggering."""
         camera, errors = make_ids(mode='triggered', n_frames=4)
@@ -134,7 +142,7 @@ class TestTriggeredMode:
         camera.start()
         camera.trigger_now()
         assert len(frames) == 1
-        assert set(codes(errors)) == {CameraErrors.DRIVER_ERROR.code}
+        assert set(codes(errors)) == {DRIVER_ERROR}
         assert 'acquiring a frame: Device lost' in errors[-1][1]
 
     def test_incomplete_frames(self, make_triggered, fake_camera, wait_until):
@@ -153,7 +161,7 @@ class TestTriggeredMode:
         camera, errors, frames, _ = make_triggered(n_frames=3)
         camera.trigger_now()
         assert len(frames) == 1
-        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+        assert codes(errors) == [DRIVER_ERROR]
         assert 'incomplete' in errors[0][1]
         camera.stop()
         wait_until(lambda: not camera.is_running)
@@ -217,7 +225,7 @@ class TestLiveMode:
         wait_until(lambda: frames)
         fake_camera.unplugged = True
         wait_until(lambda: errors)
-        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+        assert codes(errors) == [DRIVER_ERROR]
         assert 'Device lost' in errors[0][1]
         assert not camera.is_running
         assert not camera.connected
@@ -239,7 +247,7 @@ class TestLiveMode:
         monkeypatch.setattr(camera, '_process_ids_mono12_buffer',
                             lambda _: 1 / 0)
         wait_until(lambda: errors)
-        assert codes(errors) == [CameraErrors.DRIVER_ERROR.code]
+        assert codes(errors) == [DRIVER_ERROR]
 
     @parametrize(wait_before_stop=(0, 0.1))
     def test_stop_interrupts_waiting(self, wait_before_stop, make_live,
@@ -295,34 +303,32 @@ class TestHardwareFeatures:
         'ImagingSourceCamera': ('roi', 'color_format', 'black_level'),
         }
 
-    @pytest.fixture(name='camera_classes')
-    def fixture_camera_classes(self, ids_module, imaging_source_module):
-        """Return all the concrete camera classes."""
-        return (ids_module.IDS, imaging_source_module.ImagingSourceCamera)
-
-    def test_declared_features_exist(self, camera_classes):
+    def test_declared_features_exist(self, ids_module):
         """Check that all features have a getter, setter, and property."""
-        for cls in camera_classes:
-            features = cls.hardware_supported_features
-            assert features == self.features[cls.__name__]
-            for feature in features:
-                assert isinstance(getattr(cls, feature), property)
-                assert callable(getattr(cls, f'get_{feature}'))
-                assert callable(getattr(cls, f'set_{feature}'))
+        cls = ids_module.IDS
+        assert cls.hardware_supported_features == self.features['IDS']
+        for feature in self.features['IDS']:
+            assert isinstance(getattr(cls, feature), property)
+            assert callable(getattr(cls, f'get_{feature}'))
+            assert callable(getattr(cls, f'set_{feature}'))
 
-    def test_not_shared(self, camera_classes, make_ids, mocker):
-        """Check that creating cameras does not modify the features."""
-        _, imaging_source = camera_classes
+    def test_not_shared(self, imaging_source_module, make_ids, mocker):
+        """Check that cameras of different types can be used together."""
+        imaging_source = imaging_source_module.ImagingSourceCamera
         mocker.patch.object(imaging_source, 'find_default_settings',
                             return_value=DEFAULTS / '_imagingsource.ini')
-        cameras = [imaging_source() for _ in range(2)]
-        ids_camera, errors = make_ids()
-        assert ids_camera.connected
-        assert not errors
-        assert not CameraABC.hardware_supported_features
-        for camera in (*cameras, ids_camera):
-            expect = self.features[type(camera).__name__]
-            assert camera.hardware_supported_features == expect
+        ids_cameras = []
+        for _ in range(2):
+            other_camera = imaging_source()
+            camera, errors = make_ids()
+            assert camera.connected
+            assert not errors
+            camera.disconnect_()
+            ids_cameras.append(camera)
+        for camera in ids_cameras:
+            assert camera.hardware_supported_features == self.features['IDS']
+        assert (set(other_camera.hardware_supported_features)
+                == set(self.features['ImagingSourceCamera']))
 
 
 @parametrize(reason=('unplugged', 'in_use'))
@@ -451,18 +457,24 @@ class TestSettings:
         """Check that the discrete steps of the camera are tolerated."""
         fake_camera.exposure_step = 17.3
         camera, errors = make_ids(exposure=exposure)
-        assert camera.get_exposure() != exposure
-        assert camera.get_exposure() == pytest.approx(exposure, abs=0.01)
-        assert camera.exposure == exposure
+        in_camera = fake_camera['ExposureTime'] / 1000
+        assert in_camera != exposure
+        assert in_camera == pytest.approx(exposure, abs=0.01)
+        assert camera.get_exposure() == camera.exposure == exposure
         assert not errors
 
-    @parametrize('node,value', (('ExposureTime', 9900.), ('Gain', 1.1)))
-    def test_mismatch(self, node, value, make_ids, fake_camera):
+    @parametrize('setting,node,value,in_camera',
+                 (('exposure', 'ExposureTime', 9900., 9.9),
+                  ('gain', 'Gain', 1.1, 1.1)))
+    # pylint: disable-next=too-many-arguments
+    def test_mismatch(self, setting, node, value, in_camera,
+                      make_ids, fake_camera):
         """Check that real differences are reported."""
         camera, errors = make_ids(exposure=10)
         assert camera.check_loaded_settings()
         fake_camera.nodes[node].SetValue(value)
         assert not camera.check_loaded_settings()
+        assert getattr(camera, f'get_{setting}')() == in_camera
         assert codes(errors) == [CameraErrors.SETTINGS_MISMATCH.code]
 
 
@@ -652,7 +664,7 @@ class TestStop:
 class TestOpen:
     """Tests for problems when opening a camera."""
 
-    driver_error = CameraErrors.DRIVER_ERROR.code
+    driver_error = DRIVER_ERROR
     not_found = DeviceABCErrors.DEVICE_NOT_FOUND.code
 
     @staticmethod
@@ -727,7 +739,7 @@ class TestOpen:
 class TestSDKErrors:
     """Tests for errors that would otherwise close the application."""
 
-    driver_error = CameraErrors.DRIVER_ERROR.code
+    driver_error = DRIVER_ERROR
 
     def test_library_not_working(self, make_ids, ids_module, monkeypatch):
         """Check complaints if the SDK cannot be used."""
@@ -811,16 +823,30 @@ class TestSDKErrors:
         assert not camera.connected
         assert DeviceABCErrors.DEVICE_NOT_FOUND.code in codes(errors)
 
-    def test_viewer_reset_roi(self, make_ids, fake_camera):
+    @parametrize('roi,in_file', (('(16, 8, 320, 240)', '(16, 8, 320, 240)'),
+                                 ('None', '(0, 0, 640, 480)')))
+    @parametrize(state=('stopped', 'live', 'disconnected'))
+    # pylint: disable-next=too-many-arguments
+    def test_viewer_reset_roi(self, state, roi, in_file, make_ids,
+                              fake_camera, wait_until):
         """Check 'Reset ROI' for a camera that was unplugged."""
-        camera, errors = make_ids(roi='(16, 8, 320, 240)')
+        camera, errors = make_ids(mode='live', roi=roi)
         viewer = CameraViewer(camera)
+        if state != 'stopped':
+            camera.start()
         fake_camera.unplugged = True
+        if state == 'disconnected':
+            wait_until(lambda: not camera.connected)
+            errors.clear()
         viewer._CameraViewer__reset_roi()
-        assert codes(errors) == [self.driver_error]
-        assert 'Device lost' in errors[0][1]
+        if state == 'disconnected':
+            assert codes(errors) == [DeviceABCErrors.DEVICE_NOT_FOUND.code]
+        else:
+            assert set(codes(errors)) == {self.driver_error}
+            assert 'resetting the ROI: Device lost' in errors[0][1]
+        assert not camera.is_running
         camera.settings.read_again()
-        assert camera.settings['camera_settings']['roi'] == '(16, 8, 320, 240)'
+        assert camera.settings['camera_settings']['roi'] == in_file
 
     def test_no_black_level(self, make_ids, fake_camera):
         """Check that models without a black level can be used."""

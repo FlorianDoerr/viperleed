@@ -33,6 +33,20 @@ _MAX_LIVE_TIMEOUTS = 3
 # How many times to trigger for getting a frame without missing data
 _MAX_TRIGGERS = 3
 
+# How far the camera may round the values that we set, as it can only do
+# discrete steps. For the exposure (msec), they are about the time needed
+# to read one line of the sensor, normally a few 10 usec.
+_EXPOSURE_ROUNDING = 0.05
+_GAIN_ROUNDING = 0.05
+
+
+class IDSErrors(base.ViPErLEEDErrorEnum):
+    """Errors that are specific to IDS cameras."""
+
+    # Leave some space for more CameraErrors, which start at 200
+    DRIVER_ERROR = (250, 'Camera {} reported an error while {}: {}')
+
+
 def _close_library():
     """Closes the IDS peak Library."""
     global _lib_init
@@ -64,7 +78,7 @@ def _reports_errors(fallback):
             try:
                 return func(self, *args)
             except self.exceptions as exc:
-                self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+                self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
                                 'exchanging information', exc)
                 return fallback
         return _wrapper
@@ -117,7 +131,7 @@ class LiveWorker(qtc.QObject):
             # Exceptions cannot be handled outside of this thread
             # pylint: disable-next=broad-exception-caught
             except Exception as exc:
-                self._report_error(CameraErrors.DRIVER_ERROR,
+                self._report_error(IDSErrors.DRIVER_ERROR,
                                    'acquiring live frames', exc)
                 return
             n_timeouts = 0
@@ -158,12 +172,8 @@ class IDS(CameraABC):
         ('camera_settings', 'black_level'),
         )
 
+    # Do not .extend() the list of CameraABC, which all cameras share
     hardware_supported_features = ('roi', 'black_level')
-
-    # The camera rounds these to the closest value it can do. The
-    # steps for the exposure (msec) are about the time needed to
-    # read one line of the sensor, normally a few 10 usec.
-    _settings_tolerances = {'exposure': 0.05, 'gain': 0.05}
 
     def __init__(self, *args, settings=None, parent=None, **kwargs):
         """Initialize instance."""
@@ -175,6 +185,7 @@ class IDS(CameraABC):
         self._supports_trigger_burst = False
         self.__black_level = -1
         self._longest_exposure = np.inf  # msec. Known when open.
+        self._last_roi = (0, 0, 1936, 1216)
         
         self._live_thread = None
         self._live_worker = None
@@ -379,7 +390,7 @@ class IDS(CameraABC):
         self.busy = False
         self.preparing.emit(self.busy)
         self.disconnect_()
-        self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+        self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
                         'loading the settings', reason)
 
     @classmethod
@@ -539,7 +550,7 @@ class IDS(CameraABC):
 
         Emits
         -----
-        error_occurred(CameraErrors.DRIVER_ERROR)
+        error_occurred(IDSErrors.DRIVER_ERROR)
             If the camera is there, but cannot be used.
         """
         if self.device is not None:
@@ -548,13 +559,13 @@ class IDS(CameraABC):
         try:
             if not self._open_device():
                 return False
-            self.set_roi(no_roi=True)
+            self._write_roi(no_roi=True)
             #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
             doing = 'selecting the Mono12 pixel format'
             self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
             doing = 'being prepared'
             self._detect_hardware_features()
-            self.set_roi()
+            self._write_roi()
             self._longest_exposure = self._find_longest_exposure()
             return True
         # pylint: disable-next=broad-exception-caught
@@ -563,7 +574,7 @@ class IDS(CameraABC):
             # the device, which would then remain open.
             reason = str(exc)
         self.close()
-        self.emit_error(CameraErrors.DRIVER_ERROR, self.name, doing, reason)
+        self.emit_error(IDSErrors.DRIVER_ERROR, self.name, doing, reason)
         return False
 
     def _detect_hardware_features(self):
@@ -634,8 +645,15 @@ class IDS(CameraABC):
         return 0
 
     def get_exposure(self):
-        """Return the exposure time in milliseconds set in the camera."""
-        return self.remote_node_map.FindNode("ExposureTime").Value() / 1000
+        """Return the exposure time in milliseconds set in the camera.
+
+        This is the exposure in the settings
+        if the camera has only rounded it.
+        """
+        exposure = self.remote_node_map.FindNode("ExposureTime").Value() / 1000
+        if np.isclose(self.exposure, exposure, atol=_EXPOSURE_ROUNDING):
+            return self.exposure
+        return exposure
 
     def set_exposure(self):
         """Set the exposure time."""
@@ -734,13 +752,16 @@ class IDS(CameraABC):
         Returns
         -------
         gain : float
-            Gain in decibel.
+            Gain in decibel. This is the gain in the
+            settings if the camera has only rounded it.
 
         """
         if self.remote_node_map is None:
             return 1.00
-        else:
-            return self.remote_node_map.FindNode("Gain").Value()
+        gain = self.remote_node_map.FindNode("Gain").Value()
+        if np.isclose(self.gain, gain, atol=_GAIN_ROUNDING):
+            return self.gain
+        return gain
     
     def set_gain(self):
         """Set the gain of the camera in dB."""
@@ -806,15 +827,22 @@ class IDS(CameraABC):
                 topmost/leftmost pixel.
             roi_width, roi_height : int
                 Width and height of the region of interest in pixels
+
+            If the camera was lost, this is the last region of interest
+            that was set: the CameraViewer stores the return value in
+            the settings file also when resetting the ROI has failed.
         """
         if self.remote_node_map is None:
-            return (0,0,1936,1216)
-        else:
-            roi_x = self.remote_node_map.FindNode("OffsetX").Value()
-            roi_y = self.remote_node_map.FindNode("OffsetY").Value()
-            roi_width = self.remote_node_map.FindNode("Width").Value()
-            roi_height = self.remote_node_map.FindNode("Height").Value()
-            return roi_x, roi_y, roi_width, roi_height
+            return self._last_roi
+        try:
+            return tuple(self.remote_node_map.FindNode(node).Value()
+                         for node in ("OffsetX", "OffsetY", "Width", "Height"))
+        except self.exceptions as exc:
+            if not self.connected:
+                raise  # Will be reported by connect_
+            self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
+                            'reading the ROI', exc)
+            return self._last_roi
 
     def set_roi(self,no_roi =False):
         """Set up region of interest in the camera
@@ -824,7 +852,31 @@ class IDS(CameraABC):
         no_roi : bool, optional
             If True, set the ROI to the full size of the sensor rather
             than using the value from the settings. Default is True.
+
+        Emits
+        -----
+        error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
+            If no_roi, and the camera is not connected.
+        error_occurred(IDSErrors.DRIVER_ERROR)
+            If no_roi, and the camera reports an error.
         """
+        if not no_roi:
+            # Errors are reported by connect_
+            self._write_roi()
+            return
+
+        # This comes from the CameraViewer, which does not handle errors
+        if not self.connected:
+            self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
+            return
+        try:
+            self._write_roi(no_roi=True)
+        except self.exceptions as exc:
+            self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
+                            'resetting the ROI', exc)
+
+    def _write_roi(self, no_roi=False):
+        """Set up the region of interest without handling errors."""
         if self.remote_node_map is None:
             raise RuntimeError("remote_node_map is none")
         
@@ -841,6 +893,7 @@ class IDS(CameraABC):
         self.remote_node_map.FindNode("Height").SetValue(roi_height)
         self.remote_node_map.FindNode("OffsetX").SetValue(roi_x)
         self.remote_node_map.FindNode("OffsetY").SetValue(roi_y)
+        self._last_roi = roi
 
     @_reports_errors(fallback=((0, 0), (1936, 1216), (2, 2), (2, 2)))
     def get_roi_size_limits(self):
@@ -931,7 +984,7 @@ class IDS(CameraABC):
         -----
         error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
             If the camera is not connected.
-        error_occurred(CameraErrors.DRIVER_ERROR)
+        error_occurred(IDSErrors.DRIVER_ERROR)
             If the camera cannot be started. It is then disconnected.
         """        
         if not self.connected:
@@ -948,7 +1001,7 @@ class IDS(CameraABC):
             return
         self._acquiring = True  # Otherwise, .stop() does nothing
         self.disconnect_()
-        self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+        self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
                         'starting', reason)
 
     def _start_acquisition(self):
@@ -1051,7 +1104,7 @@ class IDS(CameraABC):
             If the camera is not in triggered mode.
         error_occurred(CameraErrors.TIMEOUT)
             If the frame does not arrive.
-        error_occurred(CameraErrors.DRIVER_ERROR)
+        error_occurred(IDSErrors.DRIVER_ERROR)
             If the camera reports any other error.
         """
         if not self.connected:
@@ -1074,12 +1127,12 @@ class IDS(CameraABC):
             return False
         except self.exceptions as exc:
             self._abort_acquisition()
-            self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+            self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
                             'acquiring a frame', exc)
             return False
         if image is None:
             self._abort_acquisition()
-            self.emit_error(CameraErrors.DRIVER_ERROR, self.name,
+            self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
                             'acquiring a frame', 'All frames are incomplete')
             return False
 
@@ -1088,6 +1141,28 @@ class IDS(CameraABC):
         # frames to be averaged.
         self.frame_ready.emit(image)
         return True
+
+    def _abort_acquisition(self):
+        """Give up on frames that were requested but will not arrive.
+
+        Otherwise, it would be impossible to .stop() after
+        a failed .trigger_now(), as this waits for them.
+
+        The camera remains .busy till it is stopped, as turning
+        "not busy" would signal that an image was acquired.
+        """
+        # CameraABC offers no other way to do this. TestTriggeredMode
+        # fails if any of these private attributes is renamed there.
+        # pylint: disable=protected-access,no-member
+        self._CameraABC__timeout.stop()
+        if self.n_frames_done:
+            # Only the last processor misses frames. Do not remove the
+            # reference to it, as it may be processing other frames.
+            processor = self._CameraABC__image_processors[-1]
+            base.safe_disconnect(self._CameraABC__process_frame,
+                                 processor.process_frame)
+            processor.busy = False
+        self.n_frames_done = 0
 
     def _acquire_triggered_frame(self, timeout):
         """Return one frame after triggering the camera.

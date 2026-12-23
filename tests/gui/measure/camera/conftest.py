@@ -102,6 +102,8 @@ def fixture_imaging_source_module(monkeypatch, mocker):
         sys.modules.pop(name, None)
         monkeypatch.setattr(camera_package, name.rpartition('.')[-1], None,
                             raising=False)
+    # Imaging Source cameras extend this list, which belongs to CameraABC
+    monkeypatch.setattr(CameraABC, 'hardware_supported_features', [])
     return import_module(_IS_MODULE)
 
 
