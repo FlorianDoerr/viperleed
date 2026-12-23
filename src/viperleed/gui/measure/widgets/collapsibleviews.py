@@ -18,6 +18,7 @@ from pathlib import Path
 from PyQt5 import QtCore as qtc
 from PyQt5 import QtWidgets as qtw
 
+from viperleed.gui.measure.classes.abc import DeviceABCErrors
 from viperleed.gui.measure.classes.abc import QMetaABC
 from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
 from viperleed.gui.measure.classes.settings import NoSettingsError
@@ -356,6 +357,10 @@ class CollapsibleCameraView(CollapsibleDeviceView):
         if not self.has_hardware_interface:
             return
         camera.connect_()
+        if not camera.connected:
+            # Report it here, as nobody listens to the camera
+            emit_error(self, DeviceABCErrors.DEVICE_NOT_FOUND, camera.name)
+            return
         camera.start()
 
     def _get_settings_handler(self):

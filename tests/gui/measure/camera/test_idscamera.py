@@ -17,13 +17,23 @@ from pytest_cases import parametrize
 
 from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
+from viperleed.gui.measure.classes.abc import DeviceABCErrors
+from viperleed.gui.measure.classes.abc import SettingsInfo
 from viperleed.gui.measure.constants import DEFAULTS
+from viperleed.gui.measure.uimeasurement import Measure
+from viperleed.gui.measure.widgets.collapsibleviews import (
+    CollapsibleCameraView,
+    )
+
+from .fake_ids_peak import DEVICE_NAME
 
 # pylint: disable=protected-access
 
 # The fake SDK complains rather than wait forever. Should
 # this not be enough, do not block all the other tests.
 pytestmark = pytest.mark.timeout(60)
+
+_VIEWS = 'viperleed.gui.measure.widgets.collapsibleviews'
 
 
 def codes(errors):
@@ -266,3 +276,84 @@ class TestHardwareFeatures:
         for camera in (*cameras, ids_camera):
             expect = self.features[type(camera).__name__]
             assert camera.hardware_supported_features == expect
+
+
+@parametrize(reason=('unplugged', 'in_use'))
+class TestNotAvailable:
+    """Tests for starting a camera that cannot be opened."""
+
+    not_found = DeviceABCErrors.DEVICE_NOT_FOUND.code
+
+    @pytest.fixture(name='measure')
+    def fixture_measure(self, mocker):
+        """Return a fake main window without any camera viewer."""
+        errors = []
+        measure = mocker.MagicMock(_dialogs={'camera_viewers': []},
+                                   _on_camera_error=errors.append,
+                                   errors=errors)
+        measure.sender.return_value.text.return_value = DEVICE_NAME
+        return measure
+
+    def test_start(self, reason, make_ids, fake_camera):
+        """Check that the problem is reported, without exceptions."""
+        setattr(fake_camera, reason, True)
+        camera, errors = make_ids(mode='live')
+        started = []
+        camera.started.connect(lambda: started.append(True))
+        errors.clear()
+        camera.start()
+        assert codes(errors) == [self.not_found]
+        assert DEVICE_NAME in errors[0][1]
+        assert not started
+        assert not camera.is_running
+
+    def test_camera_clicked(self, reason, make_ids, fake_camera, measure):
+        """Check that there is no viewer when selecting the camera."""
+        setattr(fake_camera, reason, True)
+        camera, _ = make_ids(mode='live')
+        measure._make_device.return_value = camera
+        measure._can_take_camera_from_viewer.return_value = False
+        Measure._on_camera_clicked(measure)
+        assert self.not_found in codes(measure.errors)
+        assert not measure._dialogs['camera_viewers']
+
+        # Now it is available
+        setattr(fake_camera, reason, False)
+        measure.errors.clear()
+        Measure._on_camera_clicked(measure)
+        viewer, = measure._dialogs['camera_viewers']
+        assert viewer.camera is camera
+        assert camera.is_running
+        assert self.not_found not in codes(measure.errors)
+
+    def test_known_viewer(self, reason, make_ids, fake_camera, measure,
+                          mocker):
+        """Check that the viewer of a disconnected camera is not reused."""
+        setattr(fake_camera, reason, True)
+        camera, errors = make_ids(mode='live')
+        viewer = mocker.MagicMock(camera=camera)
+        measure._dialogs['camera_viewers'].append(viewer)
+        errors.clear()
+        assert not Measure._can_take_camera_from_viewer(measure, DEVICE_NAME,
+                                                        viewer)
+        viewer.close.assert_called_once()
+        assert not measure._dialogs['camera_viewers']
+        assert not errors  # As we will try again with a new camera
+
+    # pylint: disable-next=too-many-arguments
+    def test_settings_view(self, reason, make_ids, fake_camera, ids_module,
+                           mocker):
+        """Check reporting when selecting settings for a measurement."""
+        setattr(fake_camera, reason, True)
+        camera, _ = make_ids()
+        mocker.patch(f'{_VIEWS}.make_device', return_value=camera)
+        view = CollapsibleCameraView()
+        errors = []
+        view.error_occurred.connect(errors.append)
+        view.set_device(ids_module.IDS, SettingsInfo(DEVICE_NAME, True))
+        view._settings_file_selector.addItem(
+            'ids', userData=camera.settings.last_file
+            )
+        view._get_settings_handler()
+        assert codes(errors) == [self.not_found]
+        assert view._handler

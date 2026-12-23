@@ -12,6 +12,7 @@ from PyQt5 import QtCore as qtc
 
 from viperleed.gui.measure.camera.abc import CameraABC
 from viperleed.gui.measure.camera.abc import CameraErrors
+from viperleed.gui.measure.classes.abc import DeviceABCErrors
 from viperleed.gui.measure.classes.abc import SettingsInfo
 from viperleed.gui.measure import hardwarebase as base
 from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
@@ -810,7 +811,16 @@ class IDS(CameraABC):
         Returns
         -------
         None.
+
+        Emits
+        -----
+        error_occurred(DeviceABCErrors.DEVICE_NOT_FOUND)
+            If the camera is not connected.
         """        
+        if not self.connected:
+            self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
+            return
+
         if self._stop_live_thread():
             # Was already running. Acquisition is started again below.
             self.remote_node_map.FindNode("AcquisitionStop").Execute()

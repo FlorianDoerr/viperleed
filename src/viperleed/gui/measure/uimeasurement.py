@@ -524,14 +524,19 @@ class Measure(ViPErLEEDPluginBase):                                             
             camera.settings.update_file()
 
         # Try starting it. If not possible, we probably lost it
-        if not camera.is_running:
+        lost = not camera.connected
+        if not lost and not camera.is_running:
             try:
                 camera.start()
             except camera.exceptions:
-                # Probably lost the device
-                viewer.close()
-                self._dialogs['camera_viewers'].remove(viewer)
-                return False
+                lost = True
+            else:
+                # May have reported a problem rather than raising
+                lost = not camera.connected
+        if lost:
+            viewer.close()
+            self._dialogs['camera_viewers'].remove(viewer)
+            return False
         if viewer.isVisible():
             move_to_front(viewer)
         return True
@@ -939,7 +944,8 @@ class Measure(ViPErLEEDPluginBase):                                             
             # reported by the failed camera.start()
             pass
         else:
-            viewers.append(viewer)
+            if camera.connected:
+                viewers.append(viewer)
 
     @qtc.pyqtSlot(tuple)
     def _on_camera_error(self, error_info):
