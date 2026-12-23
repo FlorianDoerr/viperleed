@@ -604,3 +604,78 @@ class TestStop:
             assert camera.trigger_now()
         wait_until(lambda: frames)
         assert not errors
+
+
+class TestOpen:
+    """Tests for problems when opening a camera."""
+
+    driver_error = CameraErrors.DRIVER_ERROR.code
+    not_found = DeviceABCErrors.DEVICE_NOT_FOUND.code
+
+    @staticmethod
+    def check_released(camera, fake_camera):
+        """Check that camera does not use the hardware anymore."""
+        assert not camera.connected
+        assert camera.device is None
+        assert camera.datastream is None
+        assert camera.remote_node_map is None
+        assert not fake_camera.open_device()
+
+    @parametrize('node,reason', (('PixelFormat', 'Mono12'),
+                                 ('OffsetX', 'OffsetX'),
+                                 ('ExposureTime', 'ExposureTime')))
+    def test_failed_step(self, node, reason, make_ids, fake_camera):
+        """Check that the camera is released if it is not suitable."""
+        nodes = fake_camera.nodes.copy()
+        if node == 'PixelFormat':
+            fake_camera.nodes[node]._entries = ('Mono8',)
+        else:
+            del fake_camera.nodes[node]
+        camera, errors = make_ids()
+        assert codes(errors) == [self.driver_error, self.not_found]
+        assert reason in errors[0][1]
+        self.check_released(camera, fake_camera)
+
+        # Trying once more makes no difference...
+        errors.clear()
+        camera.connect_()
+        assert codes(errors) == [self.driver_error, self.not_found]
+        self.check_released(camera, fake_camera)
+
+        # ...unless the problem is solved
+        fake_camera.nodes.update(nodes)
+        fake_camera.nodes['PixelFormat']._entries = ('Mono8', 'Mono12')
+        errors.clear()
+        camera.connect_()
+        assert camera.connected
+        assert not errors
+
+    def test_in_use(self, make_ids, fake_camera):
+        """Check complaints when another program uses the camera."""
+        fake_camera.in_use = True
+        camera, errors = make_ids()
+        assert codes(errors) == [self.driver_error, self.not_found]
+        assert 'in use by another program' in errors[0][1]
+        self.check_released(camera, fake_camera)
+
+    def test_opened_twice(self, make_ids, fake_camera):
+        """Check that two objects cannot use the same camera."""
+        first, first_errors = make_ids()
+        second, errors = make_ids()
+        assert first.connected
+        assert not second.connected
+        assert 'in use' in errors[0][1]
+        first.disconnect_()
+        self.check_released(first, fake_camera)
+        errors.clear()
+        second.connect_()
+        assert second.connected
+        assert not errors
+        assert not first_errors
+
+    def test_unplugged(self, make_ids, fake_camera):
+        """Check complaints when there is no camera."""
+        fake_camera.unplugged = True
+        camera, errors = make_ids()
+        assert codes(errors) == [self.not_found]
+        self.check_released(camera, fake_camera)

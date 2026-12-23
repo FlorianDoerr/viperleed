@@ -504,28 +504,62 @@ class IDS(CameraABC):
         -------
         successful : bool
             True if the device was opened successfully.                     
+
+        Emits
+        -----
+        error_occurred(CameraErrors.DRIVER_ERROR)
+            If the camera is there, but cannot be used.
         """
         if self.device is not None:
             return True
+        doing = 'connecting'
+        try:
+            if not self._open_device():
+                return False
+            self.set_roi(no_roi=True)
+            #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
+            doing = 'selecting the Mono12 pixel format'
+            self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
+            doing = 'being prepared'
+            self.set_roi()
+            self._longest_exposure = self._find_longest_exposure()
+            return True
+        # pylint: disable-next=broad-exception-caught
+        except Exception as exc:
+            # Do not store exc: its traceback refers to
+            # the device, which would then remain open.
+            reason = str(exc)
+        self.close()
+        self.emit_error(CameraErrors.DRIVER_ERROR, self.name, doing, reason)
+        return False
+
+    def _open_device(self):
+        """Open the device called self.name, and its datastream.
+
+        Returns
+        -------
+        found : bool
+            Whether there is a device with the right name.
+
+        Raises
+        ------
+        RuntimeError
+            If the device is there, but it cannot be opened.
+        """
         _initialize_library()
         self.device_manager = ids_peak.DeviceManager.Instance()
         self.device_manager.Update()
-        try:
-            for i,name in enumerate(self.device_manager.Devices()):
-                if name.DisplayName() == self.name:
-                    self.device = self.device_manager.Devices()[i].OpenDevice(ids_peak.DeviceAccessType_Control)
-        except Exception as e:
-            return False          
-        if self.device is None:
-            return False
-        self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
-        self.datastream = self.device.DataStreams()[0].OpenDataStream()
-        self.set_roi(no_roi=True)
-        #set the pixelformat for used ids cameras to  monochrome 12 bit, default is monochrome 8 bit
-        self.remote_node_map.FindNode("PixelFormat").SetCurrentEntry("Mono12")
-        self.set_roi()
-        self._longest_exposure = self._find_longest_exposure()
-        return True
+        for descriptor in self.device_manager.Devices():
+            if descriptor.DisplayName() != self.name:
+                continue
+            if not descriptor.IsOpenable(ids_peak.DeviceAccessType_Control):
+                raise RuntimeError('It cannot be opened. It is '
+                                   'probably in use by another program.')
+            self.device = descriptor.OpenDevice(ids_peak.DeviceAccessType_Control)
+            self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
+            self.datastream = self.device.DataStreams()[0].OpenDataStream()
+            return True
+        return False
 
     @qtc.pyqtSlot()
     def get_black_level(self):
