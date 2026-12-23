@@ -1125,10 +1125,17 @@ class IDS(CameraABC):
         error_occurred(CameraErrors.TIMEOUT)
             If the frame does not arrive.
         error_occurred(IDSErrors.DRIVER_ERROR)
-            If the camera reports any other error.
+            If the camera was not started, or if it reports
+            any other error.
         """
         if not self.connected:
             self.emit_error(DeviceABCErrors.DEVICE_NOT_FOUND, self.name)
+            return False
+        if self.mode == 'triggered' and not self.is_running:
+            # Do not wait for a frame that will not arrive. This would
+            # also turn the camera .busy, and .stop() would not help.
+            self.emit_error(IDSErrors.DRIVER_ERROR, self.name,
+                            'acquiring a frame', 'It was not started')
             return False
 
         timeout = _TRIGGER_TIMEOUT

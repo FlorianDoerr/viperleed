@@ -820,6 +820,15 @@ class TestSDKErrors:
         assert not camera.connected
         assert not fake_camera.open_device()
 
+    def test_trigger_not_started(self, make_ids, fake_camera):
+        """Check triggering a camera that was not started."""
+        camera, errors = make_ids(mode='triggered')
+        assert not camera.trigger_now()
+        assert codes(errors) == [self.driver_error]
+        assert 'not started' in errors[0][1]
+        assert not camera.busy
+        assert not fake_camera.acquiring
+
     def test_trigger_disconnected(self, make_ids, fake_camera):
         """Check triggering a camera that could not be connected."""
         fake_camera.unplugged = True
