@@ -30,6 +30,10 @@ _TRIGGER_TIMEOUT = 5000
 # can time out before considering the camera lost
 _MAX_LIVE_TIMEOUTS = 3
 
+# How many times in a row waiting for a frame can be aborted before
+# considering it an error. See LiveWorker for why it may be aborted.
+_MAX_ABORTS = 10
+
 # How many times to trigger for getting a frame without missing data
 _MAX_TRIGGERS = 3
 
@@ -115,16 +119,23 @@ class LiveWorker(qtc.QObject):
     @qtc.pyqtSlot()
     def run(self):
         """Runs the while loop for camera buffers."""
+        n_aborts = 0
         n_timeouts = 0
         while self._running:
             try:
                 image = self._get_image()
-            except ids_peak.AbortedException:
+            except ids_peak.AbortedException as exc:
                 # Normally because of stop(), which ends the loop. If
                 # not, it is left over from stopping the previous time:
                 # KillWait aborts the next wait if there is none now.
-                continue
+                n_aborts += 1
+                if n_aborts < _MAX_ABORTS:
+                    continue
+                self._report_error(IDSErrors.DRIVER_ERROR,
+                                   'acquiring live frames', exc)
+                return
             except ids_peak.TimeoutException:
+                n_aborts = 0
                 n_timeouts += 1
                 if n_timeouts < _MAX_LIVE_TIMEOUTS:
                     continue
@@ -137,6 +148,7 @@ class LiveWorker(qtc.QObject):
                 self._report_error(IDSErrors.DRIVER_ERROR,
                                    'acquiring live frames', exc)
                 return
+            n_aborts = 0
             n_timeouts = 0
             if image is not None:
                 self.frame_ready.emit(image)
@@ -1213,12 +1225,11 @@ class IDS(CameraABC):
 
     def _wait_for_buffer(self, timeout):
         """Return the buffer that was triggered."""
-        while True:
-            try:
+        for _ in range(_MAX_ABORTS - 1):
+            # May be left over from stopping the live mode. See LiveWorker.
+            with suppress(ids_peak.AbortedException):
                 return self.datastream.WaitForFinishedBuffer(timeout)
-            except ids_peak.AbortedException:
-                # Left over from stopping the live mode. See LiveWorker.
-                continue
+        return self.datastream.WaitForFinishedBuffer(timeout)
 
     def _process_ids_mono12_buffer(self,buffer):
         """Converts buffer(Mono12) to a Mono16 image.

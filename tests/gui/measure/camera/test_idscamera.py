@@ -12,6 +12,7 @@ __license__ = 'GPLv3+'
 
 from copy import deepcopy
 from functools import partial
+import threading
 import time
 
 import numpy as np
@@ -827,6 +828,24 @@ class TestSDKErrors:
         assert not camera.trigger_now()
         assert codes(errors) == [DeviceABCErrors.DEVICE_NOT_FOUND.code]
         assert not camera.busy
+
+    @parametrize(mode=('live', 'triggered'))
+    def test_always_aborted(self, mode, make_ids, fake_camera, wait_until):
+        """Check that we do not try forever to get a frame."""
+        camera, errors = make_ids(mode=mode)
+        fake_camera.always_aborts = True
+        # Stop aborting at some point, as there would be no
+        # way to interrupt a method that never gives up
+        stop = threading.Timer(2, setattr,
+                               (fake_camera, 'always_aborts', False))
+        stop.start()
+        camera.start()
+        if mode == 'triggered':
+            assert not camera.trigger_now()
+        wait_until(lambda: errors)
+        stop.cancel()
+        assert codes(errors) == [self.driver_error]
+        assert 'No reason' in errors[0][1]
 
     @parametrize(reader=('frame_interval', 'get_black_level',
                          'get_black_level_limits', 'get_exposure_limits',

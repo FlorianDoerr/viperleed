@@ -183,6 +183,8 @@ class FakeCamera:
 
     Attributes
     ----------
+    always_aborts : bool
+        Whether waiting for frames is aborted for no reason.
     exposure_limited_by_rate : bool
         Whether exposure times that do not fit the current frame rate
         are rejected. If False, setting a long exposure automatically
@@ -223,6 +225,7 @@ class FakeCamera:
 
     def __init__(self):
         """Initialize a camera with its power-up settings."""
+        self.always_aborts = False
         self.exposure_limited_by_rate = False
         self.exposure_step = 0
         self.frame_delay = 0
@@ -474,6 +477,8 @@ class _DataStream:
     def WaitForFinishedBuffer(self, timeout):
         start = time.monotonic()
         while True:
+            if self._camera.always_aborts:
+                raise AbortedException('No reason')
             if self._n_kills:
                 self._n_kills -= 1
                 raise AbortedException('Killed')
