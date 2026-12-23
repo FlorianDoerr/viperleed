@@ -838,6 +838,20 @@ class TestSDKErrors:
         assert not camera.connected
         assert DeviceABCErrors.DEVICE_NOT_FOUND.code in codes(errors)
 
+    @parametrize(state=('connected', 'disconnected'))
+    def test_find_bad_pixels(self, state, make_ids, fake_camera):
+        """Check preparing to find bad pixels when unplugged."""
+        camera, errors = make_ids(mode='triggered')
+        fake_camera.unplugged = True
+        if state == 'disconnected':
+            camera.disconnect_()
+        # Finding bad pixels loads new settings, i.e., it reconnects. The
+        # finder then uses .image_info even if the camera is not there.
+        BadPixelsFinder(camera)
+        assert not camera.connected
+        assert camera.image_info
+        assert DeviceABCErrors.DEVICE_NOT_FOUND.code in codes(errors)
+
     @parametrize('roi,in_file', (('(16, 8, 320, 240)', '(16, 8, 320, 240)'),
                                  ('None', '(0, 0, 640, 480)')))
     @parametrize(state=('stopped', 'live', 'disconnected'))

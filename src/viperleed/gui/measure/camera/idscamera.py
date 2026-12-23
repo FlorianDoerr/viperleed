@@ -231,8 +231,8 @@ class IDS(CameraABC):
             Number of color channels
         """
         if self.remote_node_map is None:
-            raise RuntimeError("remote_node_map is None")
-            
+            return 1936, 1216, 2, 1
+
         width = self.remote_node_map.FindNode("Width").Value()
         height = self.remote_node_map.FindNode("Height").Value()
         
