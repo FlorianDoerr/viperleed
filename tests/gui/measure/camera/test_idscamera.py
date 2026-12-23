@@ -114,6 +114,8 @@ class TestTriggeredMode:
         assert not fake_camera.acquiring
         # It is not done acquiring: 'not busy' means the image is there
         assert camera.busy
+        # There is no need for CameraABC to report the same again later
+        assert not camera._CameraABC__timeout.isActive()
 
         # It must be possible to stop and to use the camera again
         camera.stop()
@@ -283,6 +285,20 @@ class TestLiveMode:
         frames.clear()
         assert camera.trigger_now()
         assert len(frames) == 1
+        assert not errors
+
+    def test_late_error(self, make_live, wait_until):
+        """Check that errors from before a restart are ignored."""
+        camera, errors, frames = make_live()
+        old_worker = camera._live_worker
+        camera.stop()
+        old_worker.error_occurred.emit((DRIVER_ERROR, 'Late error'))
+        assert camera.connected
+        camera.start()
+        old_worker.error_occurred.emit((DRIVER_ERROR, 'Late error'))
+        assert camera.is_running
+        frames.clear()
+        wait_until(lambda: frames)
         assert not errors
 
     def test_start_twice(self, make_live, wait_until):
