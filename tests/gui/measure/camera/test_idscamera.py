@@ -788,7 +788,7 @@ class TestSDKErrors:
                          'get_black_level_limits', 'get_exposure_limits',
                          'get_frame_rate', 'get_gain_limits',
                          'get_roi_size_limits', 'get_settings_handler',
-                         'intensity_limits', 'sensor_size',
+                         'image_info', 'intensity_limits', 'sensor_size',
                          'set_black_level', 'time_to_image_ready'))
     def test_reading(self, reader, make_ids, fake_camera):
         """Check reading information from a camera that was unplugged."""
@@ -842,3 +842,34 @@ class TestSDKErrors:
         camera.connect_()
         assert 'black_level' in camera.hardware_supported_features
         assert not errors
+
+
+class TestInfo:
+    """Tests for information about the camera shown to users."""
+
+    def test_binning(self, make_ids):
+        """Check that binning is left to ViPErLEED."""
+        camera, errors = make_ids(binning=2)
+        assert camera.get_binning() == 0
+        assert camera.get_binning_limits() == (1, 480)
+        assert camera.binning == 2
+        assert not errors
+
+    def test_dark_level_not_optimized(self, make_ids):
+        """Check that we do not promise what is not implemented."""
+        camera, _ = make_ids()
+        assert not camera.calibration_tasks['starting']
+        options = camera.get_settings_handler()['camera_settings']
+        tooltip = options['black_level']._info.toolTip()
+        assert 'Dark Level' in tooltip
+        assert 'automatically' not in tooltip
+
+    def test_no_output(self, make_ids, fake_camera, capsys):
+        """Check that errors are not only written to the terminal."""
+        camera, errors = make_ids(mode='live')
+        camera.start()
+        fake_camera.unplugged = True
+        assert camera.image_info
+        camera.stop()
+        assert errors
+        assert 'EXCEPTION' not in capsys.readouterr().out

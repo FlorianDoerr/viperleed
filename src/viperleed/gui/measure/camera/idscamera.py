@@ -1,11 +1,8 @@
 import ids_peak.ids_peak as ids_peak
-import ids_peak.ids_peak_ipl_extension as ids_ipl_extension
-import ids_peak_ipl.ids_peak_ipl as ids_peak_ipl
 from contextlib import suppress
 import ctypes
 from functools import wraps
 
-from PIL import Image
 import numpy as np
 import inspect
 import atexit
@@ -20,7 +17,6 @@ from viperleed.gui.measure import hardwarebase as base
 from viperleed.gui.measure.classes.abc import QObjectSettingsErrors
 from viperleed.gui.measure.dialogs.settingsdialog import SettingsHandler
 from viperleed.gui.measure.dialogs.settingsdialog import SettingsTag
-from viperleed.gui.measure.widgets.mappedcombobox import MappedComboBox
 from viperleed.gui.measure.widgets.spinboxes import CoercingSpinBox
 
 
@@ -210,6 +206,7 @@ class IDS(CameraABC):
         return 30
 
     @property
+    @_reports_errors(fallback=(1936, 1216, 2, 1))
     def image_info(self):
         """Return information about the last image.
 
@@ -225,26 +222,22 @@ class IDS(CameraABC):
         if self.remote_node_map is None:
             raise RuntimeError("remote_node_map is None")
             
-        try:
-            width = self.remote_node_map.FindNode("Width").Value()
-            height = self.remote_node_map.FindNode("Height").Value()
-            
-            pixel_format = self.remote_node_map.FindNode("PixelFormat").CurrentEntry().SymbolicValue() 
-            if "16" in pixel_format:
-                n_bytes = 2
-            elif "12p" in pixel_format or "10p" in pixel_format:
-                n_bytes = 2  
-            elif "12" in pixel_format or "10" in pixel_format:
-                n_bytes = 2 
-            else:
-                n_bytes = 1
+        width = self.remote_node_map.FindNode("Width").Value()
+        height = self.remote_node_map.FindNode("Height").Value()
+        
+        pixel_format = self.remote_node_map.FindNode("PixelFormat").CurrentEntry().SymbolicValue() 
+        if "16" in pixel_format:
+            n_bytes = 2
+        elif "12p" in pixel_format or "10p" in pixel_format:
+            n_bytes = 2  
+        elif "12" in pixel_format or "10" in pixel_format:
+            n_bytes = 2 
+        else:
+            n_bytes = 1
 
-            #only monochromatic ids cameras are used
-            n_colors = 1
-            return width, height, n_bytes, n_colors
-        except Exception as e:
-            print("EXCEPTION: image_info()" + str(e))
-            return 1936,1216,2,1
+        #only monochromatic ids cameras are used
+        n_colors = 1
+        return width, height, n_bytes, n_colors
 
     @property
     @_reports_errors(fallback=(0, 65520))
@@ -508,9 +501,7 @@ class IDS(CameraABC):
             "with less than this intensity will appear in images as "
             f"having minimum intensity (= {self.intensity_limits[0]}). "
             "Therefore, it determines the lower limit at which image-"
-            "intensity histograms are 'cut'. The dark level is <b>optimized "
-            "automatically</b> before bad pixels are identified with "
-            "<b>Tools->Find bad pixels...</b>"
+            "intensity histograms are 'cut'."
             )
         handler.add_option('camera_settings', 'black_level',
                            handler_widget=_widget, tooltip=_tip,
@@ -635,17 +626,12 @@ class IDS(CameraABC):
         return _black_level_node.Minimum(), _black_level_node.Maximum()
 
     def get_binning(self):
-        """IDS cameras support binning, even in vertical AND horizontal direction. For IDS cameras the default binning factor is 1.
-        
-        Returns
-        ----
-        binning_factor: int
-                Linear number of pixels used for binning.
-                IDS Cameras have 2 binning factors ( vertical, horizontal),
-                binning_factor = max(binning_vertical, binning_horizontal) 
-                Tested IDS Cameras only support a binning_factor of max. 2
+        """Return zero, as we do not use the binning of the camera.
+
+        IDS cameras support binning, even in vertical AND horizontal direction.
+        Tested IDS Cameras only support a binning_factor of max. 2
         """ 
-        return None
+        return 0
 
     def get_exposure(self):
         """Return the exposure time in milliseconds set in the camera."""
