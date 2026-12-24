@@ -7,7 +7,9 @@ without the SDK and without a camera.
 The behavior is modeled on the IDS peak manual. In particular:
 - Frames need a queued buffer. They are lost if there is none.
 - An acquisition in SingleFrame mode ends by itself after one frame.
-- Nodes that affect the payload are read-only if TLParamsLocked is 1.
+- Nodes that affect the payload are read-only if TLParamsLocked is 1,
+  and during an acquisition.
+- AcquisitionStop has an effect only at the end of the current image.
 - The maximum of Width (Height) shrinks with OffsetX (OffsetY), but
   WidthMax (HeightMax) does not.
 - AcquisitionFrameRate is read-only while TriggerMode is On.
@@ -148,8 +150,13 @@ class _Node:
         self._camera.raise_if_unplugged()
         return self.value
 
-    def WaitUntilDone(self):
+    def WaitUntilDone(self, timeout=500):
+        end = time.monotonic() + timeout / 1000
         self._camera.raise_if_unplugged()
+        while self.name == 'AcquisitionStop' and self._camera.is_acquiring:
+            if time.monotonic() > end:
+                raise TimeoutException(f'{self.name} is not done')
+            time.sleep(_POLL_INTERVAL)
 
 
 class _ExposureNode(_Node):
@@ -242,6 +249,7 @@ class FakeCamera:
 
         self.acquiring = False
         self.acquisition_start = 0
+        self.last_image_end = 0
         self.n_frames = 0
         self.open_device = lambda: None  # Weak reference to a _Device
         self.stream = None
@@ -255,6 +263,11 @@ class FakeCamera:
     def bytes_per_pixel(self):
         """Return the number of bytes per pixel."""
         return 1 if self['PixelFormat'] == 'Mono8' else 2
+
+    @property
+    def is_acquiring(self):
+        """Return whether the last image is not over yet."""
+        return self.acquiring or time.monotonic() < self.last_image_end
 
     @property
     def is_live(self):
@@ -277,6 +290,9 @@ class FakeCamera:
         elif command == 'AcquisitionStop':
             if not self.acquiring and self.stops_only_if_acquiring:
                 raise BadAccessException('Nothing to stop')
+            if self.is_live:
+                self.last_image_end = (self.acquisition_start
+                                       + self['ExposureTime'] / 1e6)
             self.acquiring = False
         elif command == 'TriggerSoftware':
             if not self.acquiring or self['TriggerMode'] != 'On':
@@ -288,6 +304,9 @@ class FakeCamera:
     def raise_if_unplugged(self):
         """Complain if the camera is not there."""
         if self.unplugged:
+            # Has no power. It will not be acquiring when plugged in again
+            self.acquiring = False
+            self.last_image_end = 0
             raise IOException('Device lost')
 
     def _make_nodes(self):
@@ -295,7 +314,7 @@ class FakeCamera:
         width, height = self.sensor
 
         def _not_locked():
-            return not self['TLParamsLocked']
+            return not self['TLParamsLocked'] and not self.is_acquiring
 
         def _longest_exposure():
             if self.exposure_limited_by_rate:

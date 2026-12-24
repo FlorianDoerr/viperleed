@@ -26,6 +26,9 @@ _lib_init = False
 _LIVE_TIMEOUT = 1500
 _TRIGGER_TIMEOUT = 5000
 
+# How much longer than one frame to wait for the camera to stop (msec)
+_STOP_TIMEOUT = 500
+
 # How many times in a row waiting for a live frame
 # can time out before considering the camera lost
 _MAX_LIVE_TIMEOUTS = 3
@@ -1028,7 +1031,7 @@ class IDS(CameraABC):
         """Prepare for frames, and also request them if in live mode."""
         if self._stop_live_thread():
             # Was already running. Acquisition is started again below.
-            self.remote_node_map.FindNode("AcquisitionStop").Execute()
+            self._stop_acquisition()
 
         super().start()
         if self.mode == "triggered":            
@@ -1082,13 +1085,24 @@ class IDS(CameraABC):
         # errors: the camera is either gone, or was not acquiring anymore.
         if self.remote_node_map is not None:
             with suppress(Exception):
-                self.remote_node_map.FindNode("AcquisitionStop").Execute()
+                self._stop_acquisition()
         if self.datastream is not None:
             with suppress(Exception):
                 self.revoke_buffer()  # Also stops the datastream
         self._acquiring = False
         self.stopped.emit()
         return True
+
+    def _stop_acquisition(self):
+        """Tell the camera to stop, and wait until it has done so.
+
+        The camera completes the current image before stopping. Until
+        then, one cannot set, e.g., the ROI, or whether to use triggers.
+        """
+        command = self.remote_node_map.FindNode("AcquisitionStop")
+        command.Execute()
+        # By default, this would give up already after 500 ms
+        command.WaitUntilDone(int(_STOP_TIMEOUT + self.frame_interval))
 
     def _stop_live_thread(self):
         """Stop the thread that receives live frames.

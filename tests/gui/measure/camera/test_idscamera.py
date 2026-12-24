@@ -272,6 +272,46 @@ class TestLiveMode:
         wait_until(lambda: len(frames) >= 2)
         assert not errors
 
+    @parametrize(exposure=(20, 700))
+    @parametrize(action=('restart', 'start', 'reset_roi', 'set_settings'))
+    # pylint: disable-next=too-many-arguments
+    def test_waits_for_last_image(self, action, exposure, make_live,
+                                  fake_camera, wait_until):
+        """Check that settings are changed only after acquisition is over."""
+        camera, errors, frames = make_live(exposure=exposure,
+                                           roi='(16, 8, 320, 240)')
+        viewer = CameraViewer(camera, stop_on_close=False, roi_visible=False)
+        wait_until(lambda: frames)
+        if action == 'reset_roi':
+            viewer._CameraViewer__reset_roi()
+        elif action == 'set_settings':
+            settings = deepcopy(camera.settings)
+            settings['camera_settings']['roi'] = str((0, 0, 640, 480))
+            camera.set_settings(settings)
+        elif action == 'restart':
+            camera.stop()
+        if action != 'reset_roi':  # Has started already
+            camera.start()
+        assert not errors
+        assert camera.is_running
+        full_size = action in ('reset_roi', 'set_settings')
+        assert fake_camera['Width'] == (640 if full_size else 320)
+        frames.clear()
+        wait_until(lambda: frames)
+        assert not errors
+
+    def test_does_not_stop(self, make_live, fake_camera, wait_until,
+                           ids_module, monkeypatch):
+        """Check that we do not wait forever for a camera to stop."""
+        monkeypatch.setattr(ids_module, '_STOP_TIMEOUT', 50)
+        camera, errors, frames = make_live()
+        wait_until(lambda: frames)
+        monkeypatch.setattr(type(fake_camera), 'is_acquiring', True)
+        camera.start()
+        assert codes(errors) == [DRIVER_ERROR]
+        assert 'AcquisitionStop is not done' in errors[0][1]
+        assert not camera.is_running
+
     def test_trigger_after_live(self, make_live, wait_until):
         """Check that interrupting the live mode does not affect triggers."""
         camera, errors, frames = make_live()
