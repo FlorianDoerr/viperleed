@@ -14,6 +14,7 @@ The behavior is modeled on the IDS peak manual. In particular:
 - The maximum of Width (Height) shrinks with OffsetX (OffsetY), but
   WidthMax (HeightMax) does not.
 - AcquisitionFrameRate is read-only while TriggerMode is On.
+- There is one TriggerMode for each entry of TriggerSelector.
 - A device stays open as long as there are references to it.
 - Each KillWait aborts one WaitForFinishedBuffer: either the current one,
   or the next one, even if acquisition is started again in the meantime.
@@ -185,6 +186,17 @@ class _GainNode(_Node):
             self.value = min(10**(gain_db / 20), self.Maximum())
 
 
+class _TriggerModeNode(_Node):
+    """The TriggerMode node. Its value is the one for ExposureStart."""
+
+    def SetCurrentEntry(self, entry):
+        old_value = self.value
+        super().SetCurrentEntry(entry)
+        if self._camera['TriggerSelector'] != 'ExposureStart':
+            # Has set the mode of another trigger, which we ignore
+            self.value = old_value
+
+
 # pylint: disable-next=too-many-instance-attributes
 class FakeCamera:
     """The state of a simulated camera.
@@ -279,7 +291,8 @@ class FakeCamera:
     @property
     def is_live(self):
         """Return whether frames are acquired without triggers."""
-        return self.acquiring and self['AcquisitionMode'] == 'Continuous'
+        return (self.acquiring and self['TriggerMode'] == 'Off'
+                and self['AcquisitionMode'] == 'Continuous')
 
     @property
     def period(self):
@@ -357,11 +370,12 @@ class FakeCamera:
                 ('AcquisitionMode', 'Continuous', 'SingleFrame'),
                 ('PixelFormat', 'Mono8', 'Mono10', 'Mono12'),
                 ('TriggerMode', 'Off', 'On'),
-                ('TriggerSelector', 'ExposureStart'),
+                ('TriggerSelector', 'ExposureStart', 'ExposureEnd'),
                 ('TriggerSource', 'Line0', 'Software'),
                 ):
-            yield _Node(self, name, entries[0], entries=entries,
-                        writeable=_not_locked)
+            cls = _TriggerModeNode if name == 'TriggerMode' else _Node
+            yield cls(self, name, entries[0], entries=entries,
+                      writeable=_not_locked)
         for name in ('AcquisitionStart', 'AcquisitionStop',
                      'TriggerSoftware'):
             yield _Node(self, name)

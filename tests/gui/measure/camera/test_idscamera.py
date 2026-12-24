@@ -272,6 +272,24 @@ class TestLiveMode:
         wait_until(lambda: len(frames) >= 2)
         assert not errors
 
+    def test_other_trigger_selected(self, make_live, fake_camera,
+                                    wait_until):
+        """Check that the settings of another program do no harm."""
+        fake_camera.nodes['TriggerMode'].value = 'On'
+        fake_camera.nodes['TriggerSelector'].value = 'ExposureEnd'
+        camera, errors, frames = make_live(exposure=20)
+        assert fake_camera['AcquisitionFrameRate'] > 45  # Default is 25
+        wait_until(lambda: len(frames) >= 2)
+
+        # Also if this happens later on
+        camera.stop()
+        fake_camera.nodes['TriggerMode'].value = 'On'
+        fake_camera.nodes['TriggerSelector'].value = 'ExposureEnd'
+        camera.start()
+        frames.clear()
+        wait_until(lambda: len(frames) >= 2)
+        assert not errors
+
     @parametrize(exposure=(20, 700))
     @parametrize(action=('restart', 'start', 'reset_roi', 'set_settings'))
     # pylint: disable-next=too-many-arguments

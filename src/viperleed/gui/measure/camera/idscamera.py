@@ -685,7 +685,7 @@ class IDS(CameraABC):
         if self.remote_node_map is None:
             raise RuntimeError("set_exposure, remotenodemap none") 
         if not self.is_running:
-            self._unlock_frame_rate()
+            self._switch_off_trigger()
 
         exposure = self.exposure * 1000  # In microseconds
         frame_rate = 1e6 / (exposure * 1.02)
@@ -729,7 +729,7 @@ class IDS(CameraABC):
         longest_exposure : float
             The longest exposure time in milliseconds.
         """
-        self._unlock_frame_rate()
+        self._switch_off_trigger()
         rate_node = self.remote_node_map.FindNode("AcquisitionFrameRate")
         old_frame_rate = rate_node.Value()
         self._set_frame_rate(rate_node.Minimum())
@@ -752,10 +752,14 @@ class IDS(CameraABC):
             # Not writeable while waiting for triggers
             pass
 
-    def _unlock_frame_rate(self):
-        """Allow setting the frame rate by switching off triggers."""
-        # Triggers are enabled again when starting in triggered mode
-        self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
+    def _switch_off_trigger(self):
+        """Do not wait for triggers. This also unlocks the frame rate."""
+        # TriggerMode concerns only the trigger that is currently
+        # selected. This may not be ours, if another program was used.
+        # It is switched on again when starting in triggered mode.
+        find_node = self.remote_node_map.FindNode
+        find_node("TriggerSelector").SetCurrentEntry("ExposureStart")
+        find_node("TriggerMode").SetCurrentEntry("Off")
 
     @_reports_errors(fallback=25.0)
     def get_frame_rate(self):
@@ -832,7 +836,7 @@ class IDS(CameraABC):
             self.remote_node_map.FindNode("AcquisitionMode").SetCurrentEntry("SingleFrame")
             
         else:
-            self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
+            self._switch_off_trigger()
             self.remote_node_map.FindNode("AcquisitionMode").SetCurrentEntry("Continuous") 
 
     def get_n_frames(self):
@@ -1052,7 +1056,7 @@ class IDS(CameraABC):
             self.revoke_buffer()
             self.alloc_buffer()
 
-            self.remote_node_map.FindNode("TriggerMode").SetCurrentEntry("Off")
+            self._switch_off_trigger()
             self.remote_node_map.FindNode("AcquisitionMode").SetCurrentEntry("Continuous")
 
             self.datastream.StartAcquisition()
