@@ -1268,7 +1268,9 @@ class IDS(CameraABC):
         ptr_address = int(buffer.BasePtr())
         buffer_bytes = ctypes.string_at(ptr_address,size)
 
-        raw_data = np.frombuffer(buffer_bytes,dtype='<u2')
+        # The image may be followed by other data (called chunks)
+        raw_data = np.frombuffer(buffer_bytes, dtype='<u2',
+                                 count=width*height)
         image_2d = raw_data.reshape((height, width))
         return image_2d <<4
 

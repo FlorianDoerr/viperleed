@@ -7,6 +7,7 @@ without the SDK and without a camera.
 The behavior is modeled on the IDS peak manual. In particular:
 - Frames need a queued buffer. They are lost if there is none.
 - An acquisition in SingleFrame mode ends by itself after one frame.
+- The payload contains the image, then all the chunks that are enabled.
 - Nodes that affect the payload are read-only if TLParamsLocked is 1,
   and during an acquisition.
 - AcquisitionStop has an effect only at the end of the current image.
@@ -214,6 +215,8 @@ class FakeCamera:
     nodes : dict
         The features of the camera. Items can be removed to
         simulate models that do not have them.
+    n_chunk_bytes : int
+        How much data follows each image.
     n_no_buffer : int
         How many frames were lost for a lack of buffers.
     sends_frames : bool
@@ -241,6 +244,7 @@ class FakeCamera:
         self.incomplete_frames = set()
         self.live_period = None
         self.lost_frames = set()
+        self.n_chunk_bytes = 0
         self.n_no_buffer = 0
         self.sends_frames = True
         self.stops_only_if_acquiring = False
@@ -376,6 +380,7 @@ class _Buffer:
         self.ready_at = ready_at
         dtype = np.uint8 if camera.bytes_per_pixel == 1 else '<u2'
         frame = np.full(self._shape, number, dtype=dtype).tobytes()
+        frame += b'\xff' * camera.n_chunk_bytes
         assert len(frame) == self.Size()
         ctypes.memmove(self._memory, frame, len(frame))
 
@@ -525,6 +530,7 @@ class _NodeMap:  # pylint: disable=too-few-public-methods
         camera.raise_if_unplugged()
         if name == 'PayloadSize':
             size = camera['Width'] * camera['Height'] * camera.bytes_per_pixel
+            size += camera.n_chunk_bytes
             return _Node(camera, name, size, writeable=lambda: False)
         try:
             return camera.nodes[name]

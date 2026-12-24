@@ -390,6 +390,24 @@ class TestHardwareFeatures:
                 == set(self.features['ImagingSourceCamera']))
 
 
+@parametrize(mode=('live', 'triggered'))
+@parametrize(n_chunk_bytes=(0, 64, 71))
+# pylint: disable-next=too-many-arguments
+def test_chunk_data(n_chunk_bytes, mode, make_ids, fake_camera, wait_until):
+    """Check that data that follows the image is discarded."""
+    fake_camera.n_chunk_bytes = n_chunk_bytes
+    camera, errors = make_ids(mode=mode, exposure=10)
+    frames = []
+    camera.frame_ready.connect(frames.append)
+    camera.start()
+    if mode == 'triggered':
+        assert camera.trigger_now()
+    wait_until(lambda: frames)
+    assert frames[0].shape == (480, 640)
+    assert (frames[0] == 1 << 4).all()
+    assert not errors
+
+
 @parametrize(reason=('unplugged', 'in_use'))
 class TestNotAvailable:
     """Tests for starting a camera that cannot be opened."""
