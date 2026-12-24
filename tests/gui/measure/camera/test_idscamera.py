@@ -812,9 +812,18 @@ class TestOpen:
         assert camera.connected
         assert not errors
 
-    def test_in_use(self, make_ids, fake_camera):
+    def test_listed_twice(self, make_ids, fake_camera):
+        """Check that we use the entry that can be opened."""
+        fake_camera.listed_twice = True
+        camera, errors = make_ids()
+        assert camera.connected
+        assert not errors
+
+    @parametrize(listed_twice=(True, False))
+    def test_in_use(self, listed_twice, make_ids, fake_camera):
         """Check complaints when another program uses the camera."""
         fake_camera.in_use = True
+        fake_camera.listed_twice = listed_twice
         camera, errors = make_ids()
         assert codes(errors) == [self.driver_error, self.not_found]
         assert 'in use by another program' in errors[0][1]

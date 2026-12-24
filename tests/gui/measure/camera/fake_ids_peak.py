@@ -215,6 +215,8 @@ class FakeCamera:
     nodes : dict
         The features of the camera. Items can be removed to
         simulate models that do not have them.
+    listed_twice : bool
+        Whether the camera is also listed in a way that cannot be used.
     n_chunk_bytes : int
         How much data follows each image.
     n_no_buffer : int
@@ -244,6 +246,7 @@ class FakeCamera:
         self.incomplete_frames = set()
         self.live_period = None
         self.lost_frames = set()
+        self.listed_twice = False
         self.n_chunk_bytes = 0
         self.n_no_buffer = 0
         self.sends_frames = True
@@ -560,14 +563,16 @@ class _Device:
 class _DeviceDescriptor:
     """A camera that was found, but that may not be open."""
 
-    def __init__(self, camera):
+    def __init__(self, camera, usable=True):
         self._camera = camera
+        self._usable = usable
 
     def DisplayName(self):
         return DEVICE_NAME
 
     def IsOpenable(self, _):
-        return not (self._camera.in_use or self._camera.open_device())
+        return (self._usable and not self._camera.in_use
+                and not self._camera.open_device())
 
     def OpenDevice(self, access):
         if not self.IsOpenable(access):
@@ -586,7 +591,11 @@ class _DeviceManager:
     def Devices(self):
         if self._camera.unplugged:
             return ()
-        return (_DeviceDescriptor(self._camera),)
+        devices = (_DeviceDescriptor(self._camera),)
+        if self._camera.listed_twice:
+            devices = (_DeviceDescriptor(self._camera, usable=False),
+                       *devices)
+        return devices
 
     def Instance(self):
         return self

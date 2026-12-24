@@ -621,16 +621,23 @@ class IDS(CameraABC):
         _initialize_library()
         self.device_manager = ids_peak.DeviceManager.Instance()
         self.device_manager.Update()
+        found = False
         for descriptor in self.device_manager.Devices():
             if descriptor.DisplayName() != self.name:
                 continue
+            found = True
             if not descriptor.IsOpenable(ids_peak.DeviceAccessType_Control):
-                raise RuntimeError('It cannot be opened. It is '
-                                   'probably in use by another program.')
+                # The same camera may be listed again. This happens
+                # if there are multiple ways (i.e., transport layers)
+                # to access it.
+                continue
             self.device = descriptor.OpenDevice(ids_peak.DeviceAccessType_Control)
             self.remote_node_map = self.device.RemoteDevice().NodeMaps()[0]
             self.datastream = self.device.DataStreams()[0].OpenDataStream()
             return True
+        if found:
+            raise RuntimeError('It cannot be opened. It is '
+                               'probably in use by another program.')
         return False
 
     @qtc.pyqtSlot()
